@@ -51,7 +51,8 @@ class ProfitSharingService
         }
 
         $sales = Sale::with(['items', 'currency'])
-            ->where('status', 'confirmed')
+            // The invoice stays recognized on its sale date after shipping or delivery.
+            ->whereIn('status', ['confirmed', 'shipped', 'delivered'])
             ->whereBetween('sale_date', [$start->toDateString(), $end->toDateString()])
             ->get();
 
@@ -140,7 +141,7 @@ class ProfitSharingService
             'estimated_sales_count' => $estimatedSalesCount,
             'ready_to_distribute' => $estimatedSalesCount === 0,
             'distribution_block_reason' => $estimatedSalesCount > 0
-                ? "Blocked: {$estimatedSalesCount} confirmed sale(s) have no actual recorded production cost. Complete and reconcile physical production before shareholder allocation."
+                ? "Blocked: {$estimatedSalesCount} recognized sale(s) have no actual recorded production cost. Complete and reconcile physical production before shareholder allocation."
                 : null,
         ];
     }
@@ -174,7 +175,7 @@ class ProfitSharingService
             if ((int) ($profitData['estimated_sales_count'] ?? 0) > 0) {
                 throw new RuntimeException(
                     'Shareholder allocation blocked: '.$profitData['estimated_sales_count']
-                    .' confirmed sale(s) lack actual production costs. Estimates may be used for previews, never payouts.'
+                    .' recognized sale(s) lack actual production costs. Estimates may be used for previews, never payouts.'
                 );
             }
             $totalProfit = round((float) $profitData['total_profit'], 2);

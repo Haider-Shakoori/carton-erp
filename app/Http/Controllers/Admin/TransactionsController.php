@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Services\CustomerReceiptAccounting;
 use Illuminate\Http\Request;
 use App\Models\{Transaction, Account, Currency, Exchange, ExchangePurchase, Remittance, Sale, Setting};
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -248,11 +249,19 @@ class TransactionsController extends Controller
                     throw new Exception('Sale payments cannot be applied through transaction editing.');
                 }
                 $transaction = Transaction::findOrFail($request->transaction_id);
+                if ($transaction->table_name === 'sales') {
+                    throw new Exception('Sale transactions cannot be edited directly.');
+                }
                 $transaction->update($validated);
                 $message = 'Transaction updated successfully.';
             } elseif ($saleId) {
-                $transaction = DB::transaction(function () use ($saleId, &$validated) {
+                $transaction = DB::transaction(function () use ($saleId, $validated) {
                     $sale = Sale::with('currency')->lockForUpdate()->findOrFail($saleId);
+
+                    if (! in_array($sale->status, ['confirmed', 'delivered'], true)
+                        || $validated['status'] !== 'active') {
+                        throw new Exception('Only active receipts for confirmed or delivered sales can be posted.');
+                    }
 
                     if ((int) $sale->customer_id !== (int) $validated['account_id']
                         || (int) $sale->currency_id !== (int) $validated['currency_id']) {
@@ -263,28 +272,45 @@ class TransactionsController extends Controller
                         throw new Exception('A sale payment must be a credit transaction.');
                     }
 
-                    $amount = (float) $validated['amount'];
+                    $amount = round((float) $validated['amount'], 2);
                     $dueAmount = (float) $sale->due_amount;
                     if ($amount > $dueAmount) {
                         throw new Exception('Payment cannot exceed the sale due amount.');
+                    }
+                    if (abs($amount - (float) $validated['amount']) > 0.000001) {
+                        throw new Exception('Payment must use no more than two decimal places.');
+                    }
+
+                    $accounting = app(CustomerReceiptAccounting::class);
+                    $rate = $accounting->exchangeRate($sale);
+                    $advance = round((float) $sale->advance_payment + $amount, 2);
+                    $remaining = max(0, round((float) $sale->grand_total - $advance, 2));
+                    $usdAdvance = $remaining === 0.0 || $remaining === 0
+                        ? (float) $sale->usd_grand_total
+                        : min((float) $sale->usd_grand_total, round($advance / $rate, 2));
+                    $usdAmount = round($usdAdvance - (float) $sale->usd_advance_payment, 2);
+                    if ($usdAmount < 0) {
+                        throw new Exception('Existing sale payment totals must be reconciled before posting another receipt.');
                     }
 
                     $validated['type'] = 'sale';
                     $validated['table_name'] = 'sales';
                     $validated['table_row_id'] = $sale->id;
-                    if (empty($validated['description'])) {
-                        $validated['description'] = "Sale #{$sale->sale_no} - Payment received";
-                    }
+                    $validated['usd_amount'] = $usdAmount;
+                    $validated['exchange_rate'] = $rate;
+                    $validated['is_visible'] = true;
+                    $validated['created_by'] = Auth::id();
+                    $transaction = new Transaction($validated);
+                    $transaction->business_unit_id = $sale->business_unit_id;
+                    $transaction->save();
 
-                    $transaction = Transaction::create($validated);
-                    $rate = max((float) ($sale->exchange_rate ?? 1), 0.000001);
-                    $isUsd = ($sale->currency->code ?? 'USD') === 'USD';
-                    $sale->advance_payment = (float) $sale->advance_payment + $amount;
-                    $sale->usd_advance_payment = (float) $sale->usd_advance_payment
-                        + ($isUsd ? $amount : $amount / $rate);
-                    $sale->due_amount = max(0, (float) $sale->grand_total - (float) $sale->advance_payment);
-                    $sale->usd_due_amount = max(0, (float) $sale->usd_grand_total - (float) $sale->usd_advance_payment);
+                    $sale->advance_payment = $advance;
+                    $sale->usd_advance_payment = $usdAdvance;
+                    $sale->due_amount = $remaining;
+                    $sale->usd_due_amount = round((float) $sale->usd_grand_total - $usdAdvance, 2);
                     $sale->save();
+
+                    $accounting->post($sale, $transaction, $usdAmount, $rate);
 
                     return $transaction;
                 });
@@ -350,6 +376,13 @@ class TransactionsController extends Controller
     public function destroy($id)
     {
         $transaction = Transaction::findOrFail($id);
+
+        if ($transaction->table_name === 'sales') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Sale transactions cannot be deleted directly.',
+            ], 422);
+        }
 
         try {
             $relatedTransactions = collect();

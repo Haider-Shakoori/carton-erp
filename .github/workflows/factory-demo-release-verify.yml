@@ -1,8 +1,11 @@
-name: Factory Demo Release Verification
+name: Factory Finance Release Verification
 on:
   push:
     branches: ['demo/factory-client-20261213']
     paths:
+      - 'app/**'
+      - 'resources/views/**'
+      - 'tests/**'
       - 'composer.lock'
       - 'package-lock.json'
       - '.github/workflows/factory-demo-release-verify.yml'
@@ -183,6 +186,9 @@ jobs:
             tests/Feature/Enterprise/BomGovernanceTest.php \
             tests/Feature/Security/ClientPortalAuthorizationTest.php \
             tests/Feature/ClientRequirements/SaleOrderModernUiContractTest.php \
+            tests/Feature/IndexUi/PurchaseAndStockValuationUiTest.php \
+            tests/Feature/FinancialLogic/CustomerReceiptGlReconciliationTest.php \
+            tests/Feature/FinancialLogic/ShareholderPreviewRecognitionTest.php \
             | tee financial-inventory-smoke.log
       - name: Archive focused QA evidence
         if: always()
@@ -341,35 +347,6 @@ jobs:
       - name: Enterprise readiness gate
         run: php artisan erp:readiness
 
-      - name: Focused actual production quantity tests
-        run: |
-          php artisan test tests/Feature/ProductCatalog/FinishedGoodsCsvImportTest.php
-          php artisan test tests/Feature/FinancialLogic/FinancialReleaseInvariantsTest.php
-          php artisan test tests/Feature/Production/ActualProductionQuantityUiContractTest.php
-          php artisan test tests/Feature/Production/ProductionOrderStartProductionFkCostRegressionTest.php
-          php artisan test tests/Feature/CartonSpecification/CartonSpecificationServiceTest.php
-          php artisan test tests/Feature/CartonSpecification/CartonQuotationTest.php
-          php artisan test tests/Feature/Inventory/ReelRemnantTrackingTest.php
-          php artisan test tests/Feature/Inventory/StockControlNotificationTest.php
-          php artisan test tests/Feature/Inventory/StockNotificationHardeningTest.php
-          php artisan test tests/Feature/Infrastructure/ProductionConfigCompatibilityTest.php
-          php artisan test tests/Feature/Infrastructure/NoEmbeddedCredentialsTest.php
-          php artisan test tests/Feature/Infrastructure/SecureAdminBootstrapTest.php
-          php artisan test tests/Feature/Security/ClientPortalAuthorizationTest.php
-          php artisan test tests/Feature/Auth/RegistrationTest.php
-          php artisan test tests/Feature/ProfileTest.php
-          php artisan test tests/Feature/GoldenPath/RealWorldCartonWorkflowRemediationTest.php
-          php artisan test tests/Feature/Uat/RealClientCnpWorkflowTest.php
-          php artisan test tests/Feature/ClientMaster/CustomerCartonMasterSeederTest.php
-          php artisan test tests/Feature/ClientRequirements/SaleOrderModernUiContractTest.php
-          php artisan test tests/Feature/BusinessUnits/BusinessUnitSwitchingTest.php
-          php artisan test tests/Feature/Enterprise/BusinessUnitAccessControlTest.php
-          php artisan test tests/Feature/Enterprise/BomGovernanceTest.php
-          php artisan test tests/Feature/Enterprise/AccountingControlTest.php
-          php artisan test tests/Feature/Enterprise/ProductionCostVarianceTest.php
-          php artisan test tests/Feature/Enterprise/EnterpriseControlUiContractTest.php
-          php artisan test tests/Feature/Enterprise/EnterpriseReadinessTest.php
-
       - name: Complete PHP test suite
         run: php artisan test
 
@@ -380,36 +357,41 @@ jobs:
         if: ${{ !cancelled() }}
         run: npm audit --audit-level=high
   release-assets:
+    name: Verified factory finance patch
     needs: [browser-smoke, financial-inventory, qa]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.3'
-          extensions: mbstring, dom, fileinfo, mysql, pdo_mysql, bcmath, intl, curl
-          coverage: none
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-          cache: npm
-      - name: Audit and create deployment assets for this exact commit
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Produce allowlisted patch and file evidence for this tested commit
+        shell: bash
         run: |
-          composer audit --no-interaction
-          npm ci --no-fund
-          npm audit --audit-level=high
-          npm run build
-          composer install --no-dev --no-interaction --prefer-dist --no-progress --optimize-autoloader
-          test -s public/build/manifest.json
-          test -s vendor/autoload.php
-          git rev-parse HEAD > factory-demo-commit.txt
-          tar -czf factory-demo-assets.tar.gz public/build vendor factory-demo-commit.txt
-          sha256sum factory-demo-assets.tar.gz > factory-demo-assets.sha256
+          set -euo pipefail
+          base=925bdcd227d0a60a7c3aac7da2f13ae9db4a9985
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --name-only --diff-filter=ACM "$base" HEAD -- app resources/views > factory-finance-files.txt
+          test -s factory-finance-files.txt
+          if grep -Ev '^(app/(Http/Controllers/Admin|Models|Services|Console/Commands)/[A-Za-z0-9_/]+[.]php|resources/views/admin/[A-Za-z0-9_/-]+[.]blade[.]php)$' factory-finance-files.txt; then
+            echo "Unexpected deployment file"
+            exit 1
+          fi
+          while IFS= read -r path; do
+            test -f "$path" && test ! -L "$path" || exit 1
+            sha256sum "$path"
+          done < factory-finance-files.txt > factory-finance-file-checksums.txt
+          git rev-parse HEAD > factory-finance-commit.txt
+          tar -czf factory-finance-patch.tar.gz -T factory-finance-files.txt
+          sha256sum factory-finance-patch.tar.gz > factory-finance-patch.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: factory-demo-deployment-assets
+          name: factory-finance-release
           path: |
-            factory-demo-assets.tar.gz
-            factory-demo-assets.sha256
+            factory-finance-files.txt
+            factory-finance-file-checksums.txt
+            factory-finance-commit.txt
+            factory-finance-patch.tar.gz
+            factory-finance-patch.sha256
           if-no-files-found: error
           retention-days: 7

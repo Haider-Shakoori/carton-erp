@@ -35,14 +35,12 @@ class StockController extends Controller
             })
             ->paginate(15)->withQueryString();
 
-        // Pre-fetch all arrived purchase items (with their purchase + expenses)
-        // for the paginated products in a single batch to avoid per-product N+1.
+        // Pre-fetch the arrived purchase items for the paginated products in one query.
         $stocksProductIds = $stocks->pluck('id')->all();
         $allPurchaseItems = PurchaseItem::whereIn('product_id', $stocksProductIds)
             ->whereHas('purchase', function ($q) {
                 $q->where('status', 'arrived');
             })
-            ->with(['purchase.expenses'])
             ->get()
             ->groupBy('product_id');
 
@@ -56,25 +54,11 @@ class StockController extends Controller
             })
             ->get();
 
+        $availableValueUsd = fn (PurchaseItem $item): float => $this->availableLandedValueUsd($item);
+
         $globalStats = [
-            'total_purchase_value_with_expenses' => $globalItems->sum(function (PurchaseItem $item): float {
-                $storedTotal = (float) ($item->usd_total_cost ?? 0);
-
-                return $storedTotal > 0
-                    ? $storedTotal
-                    : (float) ($item->usd_total ?? 0);
-            }),
-            'total_stock_value_with_expenses' => $globalItems->sum(function (PurchaseItem $item): float {
-                $landed = (float) ($item->usd_cost_per_item ?? 0);
-                if ($landed <= 0) {
-                    $landed = (float) ($item->cost_per_unit ?? 0);
-                }
-                if ($landed <= 0) {
-                    $landed = (float) ($item->usd_unit_price ?? 0);
-                }
-
-                return max((float) ($item->qty_available ?? 0), 0) * $landed;
-            }),
+            'total_purchase_value_with_expenses' => $globalItems->sum(fn (PurchaseItem $item): float => $this->receivedLandedValueUsd($item)),
+            'total_stock_value_with_expenses' => $globalItems->sum($availableValueUsd),
             'total_wastage_value_with_expenses' => $globalItems->sum(function (PurchaseItem $item): float {
                 $landed = (float) ($item->usd_cost_per_item ?? 0);
                 if ($landed <= 0) {
@@ -102,26 +86,33 @@ class StockController extends Controller
             $product->total_used = $allItems->sum('qty_used') ?? 0;
             $product->total_wasted = $allItems->sum('qty_wasted') ?? 0;
 
-            // Calculate values
-            $totalCost = 0;
-            $totalStockValue = 0;
-
-            foreach ($allItems as $item) {
-                $totalExpenses = $item->purchase->expenses->sum('usd_amount') ?? 0;
-                $expensePerUnit = $item->qty > 0 ? ($totalExpenses / $item->qty) : 0;
-                $costPerUnit = ($item->usd_unit_price ?? 0) + $expensePerUnit;
-
-                $totalCost += $item->usd_total ?? 0;
-                $totalStockValue += $item->qty_available * $costPerUnit;
-            }
-
-            $product->total_usd_cost = $totalCost;
-            $product->total_stock_value = $totalStockValue;
+            $product->total_usd_cost = $allItems->sum('usd_total');
+            $product->total_stock_value = $allItems->sum($availableValueUsd);
         }
 
         return view('admin.stock.index', compact('stocks', 'globalStats'));
     }
 
+
+    private function receivedLandedValueUsd(PurchaseItem $item): float
+    {
+        $stored = (float) $item->usd_total_cost;
+
+        return $stored > 0
+            ? $stored
+            : (float) $item->usd_total + (float) $item->usd_expense_per_item * (float) $item->qty;
+    }
+
+    private function availableLandedValueUsd(PurchaseItem $item): float
+    {
+        $quantity = (float) $item->qty;
+        $receivedValue = $this->receivedLandedValueUsd($item);
+        $unitCost = ! $item->isRollBatch() && $quantity > 0 && $receivedValue > 0
+            ? $receivedValue / $quantity
+            : $item->landedCostPerInventoryUnitUsd();
+
+        return $item->availableInventoryQuantity() * $unitCost;
+    }
 
     /**
      * Display product details with stock IN information (Purchase Orders).
@@ -135,8 +126,7 @@ class StockController extends Controller
             ->with([
                 'purchase',
                 'purchase.currency',
-                'purchase.supplier',
-                'purchase.expenses'
+                'purchase.supplier'
             ])
             ->orderBy('created_at', 'desc');
 
@@ -156,18 +146,13 @@ class StockController extends Controller
         $totalCostWithExpenses = 0;
 
         foreach ($purchaseItems as $item) {
-            // Calculate expense per unit
-            $totalExpenses = $item->purchase->expenses->sum('usd_amount') ?? 0;
-            $item->expense_per_unit = $item->qty > 0 ? ($totalExpenses / $item->qty) : 0;
-
-            // Calculate unit cost (without expenses)
-            $item->usd_unit_price = $item->qty > 0 ? ($item->usd_total / $item->qty) : 0;
-
-            // Calculate unit cost with expenses
-            $item->usd_unit_price_with_expenses = $item->usd_unit_price + $item->expense_per_unit;
-
-            // Calculate total cost with expenses
-            $item->total_cost_with_expenses = $item->usd_total + ($item->expense_per_unit * $item->qty);
+            $quantity = (float) $item->qty;
+            $baseUsd = (float) $item->usd_total;
+            $landedUsd = $this->receivedLandedValueUsd($item);
+            $item->expense_per_unit = $quantity > 0 ? ($landedUsd - $baseUsd) / $quantity : 0;
+            $item->usd_unit_price = $quantity > 0 ? $baseUsd / $quantity : 0;
+            $item->usd_unit_price_with_expenses = $quantity > 0 ? $landedUsd / $quantity : 0;
+            $item->total_cost_with_expenses = $landedUsd;
 
             // Accumulate totals
             $totalPurchased += $item->qty;
@@ -356,7 +341,7 @@ class StockController extends Controller
             ->whereHas('purchase', function ($query) {
                 $query->where('status', 'arrived');
             })
-            ->with(['purchase', 'purchase.currency', 'purchase.expenses'])
+            ->with(['purchase', 'purchase.currency'])
             ->orderBy('created_at', 'desc')
             ->get();
 
@@ -372,15 +357,21 @@ class StockController extends Controller
         ];
 
         // Calculate batch performance metrics
-        $batchMetrics = $purchaseItems->map(function ($item) {
-            $totalExpenses = $item->purchase->expenses->sum('usd_amount') ?? 0;
-            $expensePerUnit = $item->qty > 0 ? ($totalExpenses / $item->qty) : 0;
-            $costPerUnit = $item->qty > 0 ? ($item->usd_total / $item->qty) : 0;
-            $costPerUnitWithExpenses = $costPerUnit + $expensePerUnit;
+        $batchMetrics = $purchaseItems->map(function (PurchaseItem $item) {
+            $quantity = (float) $item->qty;
+            $baseUsd = (float) $item->usd_total;
+            $landedUsd = $this->receivedLandedValueUsd($item);
+            $expensePerUnit = $quantity > 0 ? ($landedUsd - $baseUsd) / $quantity : 0;
+            $costPerUnit = $quantity > 0 ? $baseUsd / $quantity : 0;
+            $costPerUnitWithExpenses = $quantity > 0 ? $landedUsd / $quantity : 0;
 
-            $currentValue = $item->qty_available * $costPerUnitWithExpenses;
-            $wastageValue = $item->qty_wasted * $costPerUnitWithExpenses;
-            $soldValue = $item->qty_sold * $costPerUnitWithExpenses;
+            $currentValue = $this->availableLandedValueUsd($item);
+            $wastageValue = $item->isRollBatch()
+                ? (float) $item->qty_kg_wasted * $item->landedCostPerKg()
+                : (float) $item->qty_wasted * $costPerUnitWithExpenses;
+            $soldValue = $item->isRollBatch()
+                ? (float) $item->qty_kg_sold * $item->landedCostPerKg()
+                : (float) $item->qty_sold * $costPerUnitWithExpenses;
 
             $profitLoss = 0;
             if ($item->sale_price_usd > 0 && $item->qty_sold > 0) {

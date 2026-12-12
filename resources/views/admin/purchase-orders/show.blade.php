@@ -935,12 +935,12 @@
             $currencySymbol = $purchase->currency->symbol ?? '$';
 
             $totalItems = $purchase->items->sum('qty');
-            $totalPurchaseAmountLocal = $purchase->items->sum('total');
-            $totalPurchaseAmountUSD = $purchase->items->sum('usd_total');
-            $totalExpenseAmountUSD = $purchase->expenses->sum('usd_amount');
-            $totalExpenseAmountLocal = $purchase->expenses->sum('amount');
-            $grandTotalUSD = $totalPurchaseAmountUSD + $totalExpenseAmountUSD;
-            $grandTotalLocal = $totalPurchaseAmountLocal + $totalExpenseAmountLocal;
+            $totalPurchaseAmountLocal = (float) $purchase->subtotal;
+            $totalPurchaseAmountUSD = (float) $purchase->usd_subtotal;
+            $totalExpenseAmountUSD = (float) $purchase->usd_expense_total;
+            $totalExpenseAmountLocal = (float) $purchase->expense_total;
+            $grandTotalUSD = (float) $purchase->usd_grand_total;
+            $grandTotalLocal = (float) $purchase->grand_total;
         @endphp
 
         {{-- ============================================================
