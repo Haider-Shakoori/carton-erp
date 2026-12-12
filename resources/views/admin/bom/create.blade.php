@@ -619,6 +619,7 @@
             const simplePreviewUrl = @json(route('bom.simple-preview'));
             const simpleStoreUrl = @json(route('bom.simple-store'));
             let simpleSizeCounter = 0;
+            let simpleBomSubmitting = false;
 
             function addSimpleSize(values = {}) {
                 const template = document.getElementById('simpleSizeTemplate');
@@ -662,6 +663,7 @@
                 return {
                     _token: data.get('_token'),
                     product_id: data.get('product_id'),
+                    ply: data.get('ply'),
                     board_profile_id: data.get('board_profile_id'),
                     box_style: data.get('box_style'),
                     dimension_unit: data.get('dimension_unit'),
@@ -677,6 +679,7 @@
 
             function validateSimplePayload(payload) {
                 if (!payload.product_id) return 'Select a finished product.';
+                if (!payload.ply) return 'Select ply.';
                 if (!payload.board_profile_id) return 'Select a board preset.';
                 if (!payload.sizes.length) return 'Add at least one carton size.';
 
@@ -688,6 +691,12 @@
                 }
 
                 return null;
+            }
+
+            function escapeSimpleText(value) {
+                const node = document.createElement('span');
+                node.textContent = String(value ?? '');
+                return node.innerHTML;
             }
 
             function renderSimplePreview(previews) {
@@ -709,10 +718,10 @@
                         <div class="border rounded-3 p-3 mb-3">
                             <div class="d-flex justify-content-between flex-wrap gap-2 mb-3">
                                 <div>
-                                    <div class="fw-bold">${preview.name || ('Size ' + (index + 1))}</div>
+                                    <div class="fw-bold">${escapeSimpleText(preview.name || ('Size ' + (index + 1)))}</div>
                                     <div class="small text-muted">
                                         ${dims.length} × ${dims.width} × ${dims.height} ${String(dims.unit).toUpperCase()}
-                                        · ${preview.profile.name}
+                                        · ${escapeSimpleText(preview.profile.name)}
                                     </div>
                                 </div>
                                 <div>${missingCost}${shortage}</div>
@@ -746,16 +755,16 @@
                 advancedTarget.innerHTML = previews.map((preview, index) => {
                     const rows = (preview.rows || []).map(row => `
                         <tr>
-                            <td>${row.material_name || '-'}</td>
-                            <td>${row.component_type || '-'}</td>
-                            <td class="text-end">${row.gsm || '-'}</td>
+                            <td>${escapeSimpleText(row.material_name || '-')}</td>
+                            <td>${escapeSimpleText(row.component_type || '-')}</td>
+                            <td class="text-end">${escapeSimpleText(row.gsm || '-')}</td>
                             <td class="text-end">${Number(row.kg_per_unit || 0).toFixed(6)}</td>
                             <td class="text-end">؋${Number(row.landed_cost_afn || 0).toFixed(4)}</td>
                         </tr>`).join('');
 
                     return `
                         <div class="mb-3">
-                            <div class="fw-semibold mb-1">${preview.name || ('Size ' + (index + 1))}</div>
+                            <div class="fw-semibold mb-1">${escapeSimpleText(preview.name || ('Size ' + (index + 1)))}</div>
                             <div class="table-responsive">
                                 <table class="table table-sm align-middle mb-0">
                                     <thead>
@@ -778,6 +787,7 @@
             }
 
             async function submitSimpleBuilder(url, save = false) {
+                if (simpleBomSubmitting) return;
                 const payload = collectSimplePayload();
                 const error = validateSimplePayload(payload);
                 if (error) {
@@ -787,7 +797,9 @@
 
                 const button = save ? $('#saveSimpleBom') : $('#previewSimpleBom');
                 const original = button.html();
-                button.prop('disabled', true).html('<span class="spinner-border spinner-border-sm me-1"></span> Calculating...');
+                simpleBomSubmitting = true;
+                $('#previewSimpleBom, #saveSimpleBom').prop('disabled', true);
+                button.html('<span class="spinner-border spinner-border-sm me-1"></span> Calculating...');
 
                 try {
                     const response = await fetch(url, {
@@ -810,11 +822,11 @@
                         const boms = result.data && result.data.boms ? result.data.boms : [];
                         await Swal.fire({
                             icon: 'success',
-                            title: boms.length > 1 ? 'BOMs created' : 'BOM created',
+                            title: boms.length > 1 ? 'BOM drafts saved' : 'BOM draft saved',
                             text: result.message,
-                            confirmButtonText: 'View BOM List',
+                            confirmButtonText: boms.length === 1 ? 'Review Draft' : 'View BOM List',
                         });
-                        window.location.href = @json(route('bom.index'));
+                        window.location.href = boms.length === 1 ? boms[0].url : @json(route('bom.index'));
                         return;
                     }
 
@@ -822,7 +834,9 @@
                 } catch (error) {
                     Swal.fire({ icon: 'error', title: 'BOM calculation failed', text: error.message });
                 } finally {
-                    button.prop('disabled', false).html(original);
+                    simpleBomSubmitting = false;
+                    $('#previewSimpleBom, #saveSimpleBom').prop('disabled', false);
+                    button.html(original);
                 }
             }
 
@@ -834,6 +848,22 @@
                     return;
                 }
                 $(this).closest('.simple-size-row').remove();
+            });
+
+            $('#simplePly').on('change', function() {
+                const ply = String(this.value);
+                const select = document.getElementById('simpleBoardProfile');
+                const matching = [];
+
+                for (const option of select.options) {
+                    if (!option.value) continue;
+                    const visible = !!ply && option.dataset.ply === ply;
+                    option.hidden = !visible;
+                    option.disabled = !visible;
+                    if (visible) matching.push(option);
+                }
+                select.value = matching.length === 1 ? matching[0].value : '';
+                $(select).trigger('change');
             });
 
             $('#simpleBoardProfile').on('change', function() {

@@ -1,10 +1,11 @@
 name: Factory Finance Release Verification
 on:
   push:
-    branches: ['demo/factory-client-20261213']
+    branches: ['demo/factory-client-20261213', 'feature/factory-quick-bom-production']
     paths:
       - 'app/**'
-      - 'resources/views/**'
+      - 'resources/**'
+      - 'lang/**'
       - 'tests/**'
       - 'composer.lock'
       - 'package-lock.json'
@@ -87,6 +88,15 @@ jobs:
           mysql -h127.0.0.1 -uroot -proot -e "SET GLOBAL log_bin_trust_function_creators = 1;"
           php artisan migrate:fresh --seed --force
           php artisan view:cache
+      - name: Seed isolated quick-production review fixture
+        if: github.ref == 'refs/heads/feature/factory-quick-bom-production'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture_id="$(php tests/browser/seed-quick-production.php)"
+          [[ "$fixture_id" =~ ^[0-9]+$ ]]
+          echo "QA_PRODUCTION_ORDER_ID=$fixture_id" >> "$GITHUB_ENV"
+          echo "FACTORY_QUICK_WORKFLOW=1" >> "$GITHUB_ENV"
       - name: Start ERP web server and verify HTTP response
         shell: bash
         run: |
@@ -189,6 +199,8 @@ jobs:
             tests/Feature/IndexUi/PurchaseAndStockValuationUiTest.php \
             tests/Feature/FinancialLogic/CustomerReceiptGlReconciliationTest.php \
             tests/Feature/FinancialLogic/ShareholderPreviewRecognitionTest.php \
+            tests/Feature/Bom/SimpleBomBuilderTest.php \
+            tests/Feature/Production/ProductionPlanningShortcutTest.php \
             | tee financial-inventory-smoke.log
       - name: Archive focused QA evidence
         if: always()
@@ -357,6 +369,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: npm audit --audit-level=high
   release-assets:
+    if: github.ref == 'refs/heads/demo/factory-client-20261213'
     name: Verified factory finance patch
     needs: [browser-smoke, financial-inventory, qa]
     runs-on: ubuntu-latest

@@ -1585,20 +1585,29 @@
                     <i class="bi bi-arrow-left"></i> {{ __('ui.back') }}
                 </a>
 
+                @if($sale->status === 'confirmed' && !$sale->is_produced)
+                    @if($sale->productionOrder && in_array($sale->productionOrder->status, ['pending', 'in_progress'], true))
+                        @can('view production orders')
+                            <a href="{{ route('production-orders.show', $sale->productionOrder) }}"
+                               class="btn btn-warning btn-action">
+                                <i class="bi bi-calculator me-1"></i> {{ $sale->productionOrder->status === 'pending' ? 'Review and start production' : 'Open production job' }}
+                            </a>
+                        @endcan
+                    @elseif(!$sale->production_order_id && $sale->items->count() === 1)
+                        @can('create production orders')
+                            <a href="{{ route('production-orders.create', ['sale_id' => $sale->id]) }}"
+                               class="btn btn-warning btn-action">
+                                <i class="bi bi-box-seam me-1"></i> Plan production
+                            </a>
+                        @endcan
+                    @endif
+                @endif
+
                 @can('update sales')
                 @if ($sale->status === 'draft')
                     <button class="btn btn-primary btn-action" onclick="updateStatus('confirmed')">
                         <i class="bi bi-check2-circle"></i> Confirm
                     </button>
-                @endif
-
-                @if($sale->status === 'confirmed' && !$sale->is_produced)
-                    @if($sale->productionOrder && $sale->productionOrder->status === 'pending')
-                        <a href="{{ route('production-orders.show', $sale->productionOrder) }}"
-                           class="btn btn-warning btn-action">
-                            <i class="bi bi-calculator me-1"></i> Set Production Qty
-                        </a>
-                    @endif
                 @endif
 
                 @if($sale->is_produced && $sale->status !== 'delivered')
@@ -2020,7 +2029,7 @@
                         <i class="bi bi-plus-circle" style="color: var(--sale-primary);"></i> Add Items to Sale
                     </h5>
                     <span style="font-size: 0.75rem; color: var(--sale-gray-400);">
-                        <i class="bi bi-info-circle"></i> Select product → Select BOM → Enter quantity
+                        <i class="bi bi-info-circle"></i> Choose product and quantity. A single approved BOM is selected for you.
                     </span>
                 </div>
 
@@ -5737,6 +5746,11 @@
                     $('#laminationEnabled').prop('checked', false);
                     $('#priceSource').text(@json(__('ui.select_pricing_method_plain')));
                     $('#addItemBtn').prop('disabled', true);
+                    var approvedBoms = getBomsForProduct(productId).filter(bom => bom.prefill_approved === true);
+                    if (approvedBoms.length === 1) {
+                        $('#bomSelect').val(String(approvedBoms[0].id)).trigger('change');
+                        $('#pricingModeHelp').text('Approved BOM selected. You can choose a different recipe.');
+                    }
                     updateAddTotals();
                 } else {
                     $('#bomSelect').prop('disabled', true).html('<option value="">{{ __('ui.select_product_first') }}</option>');

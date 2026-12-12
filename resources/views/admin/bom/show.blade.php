@@ -504,13 +504,15 @@
                                     <i class="bi bi-files me-1"></i> {{ __('ui.clone_bom') }}
                                 </button>
                             </form>
-                            <form action="{{ route('bom.toggle-status', $bom) }}" method="POST">
-                                @csrf
-                                <button type="submit" class="btn btn-outline-{{ $bom->status === 'active' ? 'warning' : 'success' }} w-100">
-                                    <i class="bi bi-{{ $bom->status === 'active' ? 'archive' : 'check-circle' }} me-1"></i>
-                                    {{ $bom->status === 'active' ? 'Archive' : 'Activate' }} BOM
-                                </button>
-                            </form>
+                            @unless($bom->requiresQuickDraftApproval())
+                                <form action="{{ route('bom.toggle-status', $bom) }}" method="POST">
+                                    @csrf
+                                    <button type="submit" class="btn btn-outline-{{ $bom->status === 'active' ? 'warning' : 'success' }} w-100">
+                                        <i class="bi bi-{{ $bom->status === 'active' ? 'archive' : 'check-circle' }} me-1"></i>
+                                        {{ $bom->status === 'active' ? 'Archive' : 'Activate' }} BOM
+                                    </button>
+                                </form>
+                            @endunless
                             @if($bom->status !== 'active')
                                 <form action="{{ route('bom.destroy', $bom) }}" method="POST"
                                       onsubmit="return confirm('Delete this BOM? This action cannot be undone.')">

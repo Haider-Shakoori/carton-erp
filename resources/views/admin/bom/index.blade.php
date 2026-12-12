@@ -989,16 +989,18 @@
                                             </a>
                                         @endif
 
-                                        <form action="{{ route('bom.toggle-status', $bom) }}" method="POST"
-                                              onsubmit="return confirm('{{ $bom->status === 'active' ? 'Archive' : 'Activate' }} this BOM?');">
-                                            @csrf
-                                            <button type="submit"
-                                                    class="action-btn text-warning"
-                                                    title="{{ $bom->status === 'active' ? 'Archive BOM' : 'Activate BOM' }}"
-                                                    aria-label="{{ $bom->status === 'active' ? 'Archive BOM' : 'Activate BOM' }}">
-                                                <i class="bi bi-{{ $bom->status === 'active' ? 'archive' : 'check2-circle' }}"></i>
-                                            </button>
-                                        </form>
+                                        @unless($bom->requiresQuickDraftApproval())
+                                            <form action="{{ route('bom.toggle-status', $bom) }}" method="POST"
+                                                  onsubmit="return confirm('{{ $bom->status === 'active' ? 'Archive' : 'Activate' }} this BOM?');">
+                                                @csrf
+                                                <button type="submit"
+                                                        class="action-btn text-warning"
+                                                        title="{{ $bom->status === 'active' ? 'Archive BOM' : 'Activate BOM' }}"
+                                                        aria-label="{{ $bom->status === 'active' ? 'Archive BOM' : 'Activate BOM' }}">
+                                                    <i class="bi bi-{{ $bom->status === 'active' ? 'archive' : 'check2-circle' }}"></i>
+                                                </button>
+                                            </form>
+                                        @endunless
                                     @endcan
 
                                     @can('create bom')

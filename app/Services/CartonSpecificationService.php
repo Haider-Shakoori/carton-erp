@@ -713,7 +713,7 @@ class CartonSpecificationService
      * Persist the generated technical rows as an immutable, versioned BOM so
      * production and advanced users keep a real BOM document.
      */
-    public function persistTechnicalBom(array $result, int $productId, ?int $userId = null): BOM
+    public function persistTechnicalBom(array $result, int $productId, ?int $userId = null, bool $asDraft = false): BOM
     {
         $product = Product::find($productId);
 
@@ -730,7 +730,7 @@ class CartonSpecificationService
         $spec = $result['spec'];
         $profile = $result['profile'];
 
-        return DB::transaction(function () use ($result, $spec, $profile, $product, $userId) {
+        return DB::transaction(function () use ($result, $spec, $profile, $product, $userId, $asDraft) {
             $bom = BOM::create([
                 'name' => sprintf(
                     '%s - %s %sx%sx%s %s',
@@ -741,10 +741,10 @@ class CartonSpecificationService
                     $this->trimNumber((float) $spec['height']),
                     $spec['dimension_unit']
                 ),
-                'code' => 'BOM-SPEC-' . strtoupper(Str::random(10)),
+                'code' => ($asDraft ? BOM::QUICK_DRAFT_PREFIX : 'BOM-SPEC-') . strtoupper(Str::random(10)),
                 'product_id' => $product->id,
                 'version' => $profile['version'] ?? '1.0',
-                'status' => 'active',
+                'status' => $asDraft ? 'draft' : 'active',
                 'description' => sprintf(
                     'Auto-generated technical BOM - %s, %s ply, %s. Board profile %s v%s.',
                     $spec['box_style'],
@@ -756,7 +756,7 @@ class CartonSpecificationService
                 'work_percentage' => $spec['work_percentage'],
                 'profit_margin_percentage' => $spec['profit_margin_percentage'],
                 'exchange_rate' => $result['exchange_rate'],
-                'is_active' => true,
+                'is_active' => ! $asDraft,
                 'created_by' => $userId,
             ]);
 

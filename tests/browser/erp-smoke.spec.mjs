@@ -212,3 +212,80 @@ test('mobile Chromium uses a real 390px responsive viewport, with an off-canvas 
   await page.locator('#sidebarOverlay').click({ position: { x: 380, y: 390 } });
   await expect(page.locator('#sidebar')).not.toBeInViewport();
 });
+
+test('quick BOM calculates and saves a draft without approving the recipe', async ({ page }) => {
+  const runtimeErrors = [];
+  page.on('pageerror', error => runtimeErrors.push(error.message));
+  await login(page);
+  await openAdminPage(page, '/admin/bom/create');
+
+  const advanced = page.locator('#simpleAdvancedOptions');
+  await expect(advanced).toHaveCount(1);
+  await expect(advanced).not.toHaveAttribute('open', '');
+  const summary = advanced.locator('summary');
+  await summary.click();
+  await expect(advanced).toHaveAttribute('open', '');
+  await summary.click();
+
+  const product = page.locator('#simpleProductId');
+  const productId = await product.locator('option[value]:not([value=""])').first().getAttribute('value');
+  expect(productId).toMatch(/^\d+$/);
+  await product.selectOption(productId);
+  await page.locator('#simplePly').selectOption('5');
+  const profile = page.locator('#simpleBoardProfile');
+  const profileId = await profile.locator('option[data-ply="5"]').filter({ hasText: /Standard 5 Ply 125\/145/i }).getAttribute('value');
+  await profile.selectOption(profileId);
+  const dimensions = page.locator('#simpleSizeRows .simple-size-row').first();
+  await dimensions.locator('.size-name').fill('Chromium QA Quick Draft');
+  await dimensions.locator('.size-length').fill('300');
+  await dimensions.locator('.size-width').fill('180');
+  await dimensions.locator('.size-height').fill('150');
+
+  const response = page.waitForResponse(r =>
+    new URL(r.url()).pathname === '/admin/bom/simple-store' && r.request().method() === 'POST'
+  );
+  await page.getByRole('button', { name: /Calculate & Save Draft/i }).click();
+  const saved = await response;
+  const json = await saved.json();
+  expect(saved.ok(), json.message).toBe(true);
+  expect(json.success).toBe(true);
+  const draftId = json.data.boms[0].id;
+  expect(String(draftId)).toMatch(/^\d+$/);
+  await page.goto('/admin/bom/' + draftId, { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('.status-badge.draft')).toContainText('Draft');
+  await evidence(page, 'quick-bom-saved-draft');
+  expect(runtimeErrors).toEqual([]);
+});
+
+test('quick production derives manufactured output and opens a review without submitting the job', async ({ page }) => {
+  const fixtureId = process.env.QA_PRODUCTION_ORDER_ID;
+  test.skip(!fixtureId && !process.env.FACTORY_QUICK_WORKFLOW, 'Requires the disposable fast-production fixture.');
+  expect(fixtureId).toMatch(/^\d+$/);
+
+  await login(page);
+  await openAdminPage(page, '/admin/production-orders/' + fixtureId);
+  const posted = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/complete')) posted.push(request.url());
+  });
+
+  await page.locator('[data-bs-target="#completeProductionModal"]').click();
+  const modal = page.locator('#completeProductionModal');
+  await expect(modal).toBeVisible();
+  await modal.locator('#quantity_produced').fill('100');
+  await modal.locator('#quantity_rejected').fill('2');
+  await expect(modal.locator('#quantity_manufactured')).toHaveAttribute('readonly', '');
+  await expect.poll(async () => Number(await modal.locator('#quantity_manufactured').inputValue())).toBe(102);
+  await expect(modal.locator('#productionCompletionReview')).not.toBeVisible();
+  await expect(modal.locator('#completeProductionSubmit')).not.toBeVisible();
+
+  await modal.locator('#reviewProductionCompletion').click();
+  await expect(modal.locator('#productionCompletionReview')).toBeVisible();
+  await expect(modal.locator('#productionReviewOutput')).toContainText('100 good · 2 rejected · 102 manufactured');
+  await expect(modal.locator('#completeProductionSubmit')).toBeVisible();
+  expect(posted, 'Review must not post stock or close the job').toEqual([]);
+  await evidence(page, 'quick-production-review-before-posting');
+  await modal.locator('#quantity_rejected').fill('3');
+  await expect(modal.locator('#completeProductionSubmit')).not.toBeVisible();
+  expect(posted).toEqual([]);
+});

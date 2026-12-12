@@ -1163,20 +1163,11 @@
                                     </div>
                                     <div class="row g-3">
                                     <div class="col-md-4">
-                                        <label for="quantity_manufactured" class="form-label fw-semibold">Manufactured Qty <span class="text-danger">*</span></label>
-                                        <input type="number" class="form-control form-control-lg @error('quantity_manufactured') is-invalid @enderror"
-                                               id="quantity_manufactured" name="quantity_manufactured"
-                                               value="{{ old('quantity_manufactured', $productionOrder->quantity_planned ?: $productionOrder->quantity_ordered) }}"
-                                               min="0.01" max="999999999.99" step="0.01" required autofocus>
-                                        @error('quantity_manufactured')<div class="invalid-feedback">{{ $message }}</div>@enderror
-                                        <div class="form-text">All cartons physically manufactured, including rejected units.</div>
-                                    </div>
-                                    <div class="col-md-4">
                                         <label for="quantity_produced" class="form-label fw-semibold">Good / Actual Finished Qty <span class="text-danger">*</span></label>
                                         <input type="number" class="form-control form-control-lg @error('quantity_produced') is-invalid @enderror"
                                                id="quantity_produced" name="quantity_produced"
                                                value="{{ old('quantity_produced', $productionOrder->quantity_planned ?: $productionOrder->quantity_ordered) }}"
-                                               min="0.01" max="999999999.99" step="0.01" required>
+                                               min="0.01" max="999999999.99" step="0.01" required autofocus>
                                         @error('quantity_produced')<div class="invalid-feedback">{{ $message }}</div>@enderror
                                         <div class="form-text">Usable cartons available for delivery/invoicing.</div>
                                     </div>
@@ -1189,14 +1180,32 @@
                                         @error('quantity_rejected')<div class="invalid-feedback">{{ $message }}</div>@enderror
                                         <div class="form-text">Defective or unusable cartons from this run.</div>
                                     </div>
+                                    <div class="col-md-4">
+                                        <label for="quantity_manufactured" class="form-label fw-semibold">Manufactured Qty (calculated)</label>
+                                        <input type="number" class="form-control form-control-lg @error('quantity_manufactured') is-invalid @enderror"
+                                               id="quantity_manufactured" name="quantity_manufactured"
+                                               value="{{ (float) old('quantity_produced', $productionOrder->quantity_planned ?: $productionOrder->quantity_ordered) + (float) old('quantity_rejected', 0) }}"
+                                               min="0.01" max="999999999.99" step="0.01" readonly>
+                                        @error('quantity_manufactured')<div class="invalid-feedback">{{ $message }}</div>@enderror
+                                        <div class="form-text">Calculated from good cartons and rejects.</div>
                                     </div>
-                                    <div class="completion-output-check" id="completionOutputCheck">
+                                    </div>
+                                    <div class="completion-output-check" id="completionOutputCheck" aria-live="polite">
                                         <span><i class="bi bi-calculator me-1"></i> Manufactured must equal Good + Rejected.</span>
                                         <strong id="completionOutputCheckValue">Checking…</strong>
                                     </div>
                                 </div>
 
-                                <div class="completion-section">
+                                @php
+                                    $needsMeasuredInput = collect($completionMaterials)->contains(
+                                        fn (array $material) => empty($material['is_roll_based']) && empty($material['is_formula_based'])
+                                    );
+                                    $hasMaterialErrors = collect($errors->keys())->contains(
+                                        fn ($key) => $key === 'materials' || str_starts_with($key, 'materials.')
+                                    );
+                                @endphp
+                                <details class="completion-section" id="productionMaterialDetails" @if($needsMeasuredInput || $hasMaterialErrors || old('materials')) open @endif>
+                                    <summary class="fw-bold">Material details and optional overrides</summary>
                                     <div class="d-flex flex-column flex-lg-row justify-content-between align-items-lg-center gap-2 mb-2">
                                         <div class="completion-section-title mb-0">
                                             <span class="completion-step">2</span>
@@ -1261,7 +1270,10 @@
                                                         ? ((float) $actualInputValue - (float) $material['planned_quantity'])
                                                         : null;
                                                 @endphp
-                                                <tr class="completion-material-row" data-material-row>
+                                                <tr class="completion-material-row" data-material-row
+                                                    data-material-name="{{ $material['material_name'] }}"
+                                                    data-current-quantity="{{ $material['current_actual_quantity'] }}"
+                                                    data-current-cost-usd="{{ $material['current_cost_usd'] }}">
                                                     <td>
                                                         <div class="fw-semibold">{{ $material['material_name'] }}</div>
                                                         @if($isRollBased)
@@ -1470,7 +1482,7 @@
                                                                                 </thead>
                                                                                 <tbody>
                                                                                     @foreach($material['reel_options'] as $reelIndex => $reel)
-                                                                                        <tr class="reel-option-row"
+                                                                                        <tr class="reel-option-row" data-reel-code="{{ $reel['reel_code'] }}"
                                                                                             data-selectable="{{ $reel['selectable'] ? '1' : '0' }}">
                                                                                             <td>
                                                                                                 <div class="fw-semibold">{{ $reel['reel_code'] }}</div>
@@ -1592,7 +1604,22 @@
                                     <i class="bi bi-exclamation-triangle me-1"></i>
                                     Completion is atomic. Materials without a physical reel declaration keep FIFO. An explicit reel declaration replaces only that material's provisional allocation and preserves the landed cost of each selected source batch. Scale remainders are observational and never overwrite stock directly.
                                 </div>
-                                </div>
+                                </details>
+
+                                <section id="productionCompletionReview" class="completion-section" hidden aria-live="polite"
+                                         data-planned-quantity="{{ (float) ($productionOrder->quantity_planned ?: $productionOrder->quantity_ordered) }}"
+                                         data-planned-direct-cost-usd="{{ (float) $productionOrder->total_labor_cost + (float) $productionOrder->total_overhead_cost }}">
+                                    <h6 class="fw-bold">Review before completing</h6>
+                                    <p id="productionReviewOutput" class="mb-2"></p>
+                                    <div class="table-responsive">
+                                        <table class="table table-sm mb-2">
+                                            <thead><tr><th>Material</th><th>Proposed consumption</th><th>Waste included</th><th>Allocation</th></tr></thead>
+                                            <tbody id="productionReviewMaterialRows"></tbody>
+                                        </table>
+                                    </div>
+                                    <p class="mb-1"><strong id="productionReviewCostLabel">Indicative cost</strong>: <span id="productionReviewCost"></span></p>
+                                    <p class="small text-muted mb-0" id="productionReviewCostNote"></p>
+                                </section>
                             </div>
 
                             <div class="modal-footer completion-modal-footer">
@@ -1601,7 +1628,10 @@
                                     BOM remains unchanged; only actual production consumption and inventory are reconciled.
                                 </div>
                                 <button type="button" class="btn btn-light" data-bs-dismiss="modal">{{ __('ui.cancel') }}</button>
-                                <button type="submit" class="btn btn-success px-4" id="completeProductionSubmit" @disabled(empty($completionMaterials))>
+                                <button type="button" class="btn btn-primary" id="reviewProductionCompletion" @disabled(empty($completionMaterials))>
+                                    <i class="bi bi-clipboard-check me-1"></i> Review completion
+                                </button>
+                                <button type="submit" class="btn btn-success px-4" id="completeProductionSubmit" disabled hidden>
                                     <i class="bi bi-check-circle me-1"></i> Save Actuals & Complete Production
                                 </button>
                             </div>
@@ -2459,17 +2489,19 @@
                     return true;
                 }
 
-                const manufactured = Number(manufacturedInput.value);
                 const good = Number(goodInput.value);
                 const rejected = Number(rejectedInput.value);
-                const validNumbers = [manufactured, good, rejected].every(Number.isFinite);
-                const balanced = validNumbers && Math.abs(manufactured - (good + rejected)) <= 0.01;
+                const validNumbers = goodInput.value !== '' && rejectedInput.value !== ''
+                    && Number.isFinite(good) && Number.isFinite(rejected) && good >= 0.01 && rejected >= 0;
+                const manufactured = validNumbers ? good + rejected : 0;
+                manufacturedInput.value = validNumbers ? manufactured.toFixed(2) : '';
+                const balanced = validNumbers && manufactured <= 999999999.99;
 
                 check.classList.remove('is-valid', 'is-invalid');
                 check.classList.add(balanced ? 'is-valid' : 'is-invalid');
                 value.textContent = balanced
-                    ? 'Balanced'
-                    : 'Difference: ' + (validNumbers ? (manufactured - good - rejected).toFixed(2) : '—');
+                    ? manufactured.toFixed(2) + ' manufactured'
+                    : 'Enter valid good and rejected quantities';
 
                 return balanced;
             };
@@ -2479,9 +2511,7 @@
                 if (input) {
                     input.addEventListener('input', function() {
                         syncOutputCheck();
-                        if (id === 'quantity_manufactured') {
-                            syncStandardFormulaConsumption();
-                        }
+                        syncStandardFormulaConsumption();
                     });
                 }
             });
@@ -2490,11 +2520,122 @@
 
             const productionCompletionForm = document.getElementById('productionCompletionForm');
             if (productionCompletionForm) {
-                productionCompletionForm.addEventListener('submit', function(event) {
+                const reviewButton = document.getElementById('reviewProductionCompletion');
+                const confirmButton = document.getElementById('completeProductionSubmit');
+                const reviewPanel = document.getElementById('productionCompletionReview');
+                const materialDetails = document.getElementById('productionMaterialDetails');
+
+                const resetReview = function() {
+                    reviewPanel.hidden = true;
+                    confirmButton.hidden = true;
+                    confirmButton.disabled = true;
+                    reviewButton.hidden = false;
+                };
+                productionCompletionForm.addEventListener('input', resetReview);
+                productionCompletionForm.addEventListener('change', resetReview);
+
+                const quantityLabel = (number, unit) => Number(number).toFixed(4) + (unit ? ' ' + unit : '');
+                const money = (amount) => 'USD ' + Number(amount).toFixed(2);
+                const showReview = function() {
                     if (!syncOutputCheck()) {
+                        document.getElementById('quantity_produced').focus();
+                        return false;
+                    }
+                    if (!productionCompletionForm.checkValidity()) {
+                        materialDetails.open = true;
+                        productionCompletionForm.reportValidity();
+                        return false;
+                    }
+                    syncStandardFormulaConsumption();
+
+                    const good = document.getElementById('quantity_produced').value;
+                    const rejected = document.getElementById('quantity_rejected').value;
+                    const manufactured = Number(document.getElementById('quantity_manufactured').value);
+                    document.getElementById('productionReviewOutput').textContent =
+                        good + ' good · ' + rejected + ' rejected · ' + manufactured + ' manufactured';
+
+                    const body = document.getElementById('productionReviewMaterialRows');
+                    body.replaceChildren();
+                    let materialCost = 0;
+                    let adjusted = false;
+                    let undetermined = false;
+                    let validMaterials = true;
+
+                    productionCompletionForm.querySelectorAll('[data-material-row]').forEach(function(row) {
+                        const actual = row.querySelector('.actual-consumption-input');
+                        const waste = row.querySelector('[name$="[wastage_quantity]"]');
+                        const requested = Number(actual.value);
+                        const allocated = Number(row.dataset.currentQuantity);
+                        const cost = Number(row.dataset.currentCostUsd);
+                        const differs = Math.abs(requested - allocated) > 0.000001;
+                        const reelDetails = row.nextElementSibling;
+                        const explicit = Boolean(reelDetails?.querySelector('.reel-selection-toggle:checked'));
+                        const declarations = explicit ? [...reelDetails.querySelectorAll('.reel-option-row')].flatMap(reel => {
+                            const consumed = reel.querySelector('[name$="[consumed_kg]"]')?.value;
+                            const remainder = reel.querySelector('[name$="[final_remaining_kg]"]')?.value;
+                            if (!consumed && !remainder) return [];
+                            return [reel.dataset.reelCode + ': '
+                                + (consumed ? consumed + ' kg consumed' : 'infer consumption')
+                                + (remainder ? '; ' + remainder + ' kg weighed remainder' : '')];
+                        }) : [];
+                        if ((explicit && !declarations.length) || Number(waste?.value || 0) > requested + 0.000001) {
+                            validMaterials = false;
+                        }
+
+                        adjusted = adjusted || differs;
+                        undetermined = undetermined || explicit || (differs && requested > 0 && allocated <= 0);
+
+                        if (!differs) {
+                            materialCost += cost;
+                        } else if (allocated > 0) {
+                            materialCost += cost * requested / allocated;
+                        }
+
+                        const tr = document.createElement('tr');
+                        [row.dataset.materialName, quantityLabel(requested, actual.dataset.unit),
+                            quantityLabel(waste?.value || 0, actual.dataset.unit),
+                            explicit ? (declarations.join(' · ') || 'Enter the reel consumption or weighed remainder') : 'FIFO'].forEach(function(value) {
+                            const td = document.createElement('td');
+                            td.textContent = value;
+                            tr.append(td);
+                        });
+                        body.append(tr);
+                    });
+
+                    const planned = Number(reviewPanel.dataset.plannedQuantity);
+                    const directCost = planned > 0
+                        ? Number(reviewPanel.dataset.plannedDirectCostUsd) * manufactured / planned
+                        : 0;
+                    document.getElementById('productionReviewCostLabel').textContent = adjusted || undetermined
+                        ? 'Estimated run cost' : 'Cost at current allocation';
+                    document.getElementById('productionReviewCost').textContent =
+                        undetermined ? 'Calculated on confirmation' : money(materialCost + directCost);
+                    document.getElementById('productionReviewCostNote').textContent = !validMaterials
+                        ? 'Review the material details: waste cannot exceed consumption, and selected reels require a declaration.'
+                        : undetermined
+                        ? 'A manual reel declaration or missing cost basis prevents an estimate. The final landed cost uses the actual batches committed.'
+                        : adjusted
+                            ? 'Estimate uses the cost of currently allocated stock; different FIFO batches can change the final landed cost.'
+                            : 'Uses the existing FIFO allocation for this run. The server still validates and recalculates before posting. Delivery remains separate.';
+                    reviewPanel.hidden = false;
+                    confirmButton.hidden = !validMaterials;
+                    confirmButton.disabled = !validMaterials;
+                    reviewButton.hidden = validMaterials;
+                    if (!validMaterials) materialDetails.open = true;
+                    reviewPanel.scrollIntoView({block: 'nearest'});
+                    return true;
+                };
+
+                reviewButton.addEventListener('click', showReview);
+                productionCompletionForm.addEventListener('submit', function(event) {
+                    if (event.submitter !== confirmButton || confirmButton.disabled || reviewPanel.hidden) {
                         event.preventDefault();
-                        const manufacturedInput = document.getElementById('quantity_manufactured');
-                        if (manufacturedInput) manufacturedInput.focus();
+                        showReview();
+                    } else if (!syncOutputCheck()) {
+                        event.preventDefault();
+                        resetReview();
+                    } else {
+                        confirmButton.disabled = true;
                     }
                 });
             }

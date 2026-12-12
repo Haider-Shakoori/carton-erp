@@ -1158,20 +1158,24 @@
                             <i class="bi bi-info-circle"></i> {{ __('ui.status') }}
                         </div>
 
-                        <div class="mb-3">
-                            <div class="form-check form-switch">
-                                <input type="checkbox" class="form-check-input" name="is_active" id="is_active" value="1" {{ $bom->is_active ? 'checked' : '' }}>
-                                <label class="form-check-label fw-semibold" for="is_active">{{ __('ui.active_status') }}</label>
+                        @if($bom->requiresQuickDraftApproval())
+                            <p class="small text-muted">Save your changes, then use Approve &amp; Lock on the BOM detail page.</p>
+                        @else
+                            <div class="mb-3">
+                                <div class="form-check form-switch">
+                                    <input type="checkbox" class="form-check-input" name="is_active" id="is_active" value="1" {{ $bom->is_active ? 'checked' : '' }}>
+                                    <label class="form-check-label fw-semibold" for="is_active">{{ __('ui.active_status') }}</label>
+                                </div>
                             </div>
-                        </div>
-                        <div class="mb-3">
-                            <label class="form-label">{{ __('ui.status') }}</label>
-                            <select class="form-select" name="status">
-                                <option value="draft" {{ $bom->status === 'draft' ? 'selected' : '' }}>{{ __('ui.draft') }}</option>
-                                <option value="active" {{ $bom->status === 'active' ? 'selected' : '' }}>{{ __('ui.active') }}</option>
-                                <option value="archived" {{ $bom->status === 'archived' ? 'selected' : '' }}>Archived</option>
-                            </select>
-                        </div>
+                            <div class="mb-3">
+                                <label class="form-label">{{ __('ui.status') }}</label>
+                                <select class="form-select" name="status">
+                                    <option value="draft" {{ $bom->status === 'draft' ? 'selected' : '' }}>{{ __('ui.draft') }}</option>
+                                    <option value="active" {{ $bom->status === 'active' ? 'selected' : '' }}>{{ __('ui.active') }}</option>
+                                    <option value="archived" {{ $bom->status === 'archived' ? 'selected' : '' }}>Archived</option>
+                                </select>
+                            </div>
+                        @endif
                         <button type="submit" class="btn btn-primary w-100" id="submitBtn">
                             <i class="bi bi-check2 me-1"></i> Update BOM
                         </button>

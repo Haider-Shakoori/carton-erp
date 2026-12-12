@@ -322,6 +322,7 @@ class SaleController extends Controller
             ->where('is_active', true)
             ->with(['items.material'])
             ->get()
+            ->filter(fn (BOM $bom) => $bom->is_effective)
             ->groupBy('product_id');
 
         $productBoms = [];
@@ -401,6 +402,9 @@ class SaleController extends Controller
                         'code' => $bom->code,
                         'name' => $bom->name,
                         'version' => $bom->version,
+                        'prefill_approved' => $bom->approved_at !== null
+                            && ! str_starts_with(trim((string) $bom->description), '[REVIEW REQUIRED]')
+                            && $bom->items->contains(fn ($item) => (float) $item->quantity > 0),
                         'labor_cost' => floatval($bom->labor_cost_per_unit ?? 0),
                         'overhead_cost' => floatval($bom->overhead_cost_per_unit ?? 0),
                         'profit_margin_percentage' => floatval($bom->profit_margin_percentage ?? 0),
@@ -549,6 +553,13 @@ class SaleController extends Controller
 
             foreach ($request->items as $itemData) {
                 $bom = BOM::with(['items.material'])->findOrFail($itemData['bom_id']);
+                if (str_starts_with((string) $bom->code, BOM::QUICK_DRAFT_PREFIX) && ! $bom->is_effective) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'This BOM must be approved and effective before it can be used in a sale.',
+                    ], 422);
+                }
                 $qty = (float) $itemData['qty'];
 
                 if ((float) ($sale->exchange_rate ?? 0) <= 0) {
@@ -1383,6 +1394,13 @@ class SaleController extends Controller
             }
 
             $bom = BOM::with(['items.material'])->findOrFail($validated['bom_id']);
+            if (str_starts_with((string) $bom->code, BOM::QUICK_DRAFT_PREFIX) && ! $bom->is_effective) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'This BOM must be approved and effective before it can be used in a sale.',
+                ], 422);
+            }
             if ((int) $bom->product_id !== (int) $validated['product_id']) {
                 throw new \RuntimeException('The selected BOM does not belong to the selected product.');
             }

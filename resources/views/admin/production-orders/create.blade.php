@@ -167,6 +167,7 @@
             <div class="p-4">
                 <form action="{{ route('production-orders.store') }}" method="POST" id="productionOrderForm">
                     @csrf
+                    <input type="hidden" name="production_plan" value="1">
 
                     <div class="row g-3">
                         {{-- ─── SALE ORDER SELECTION ─── --}}
@@ -176,20 +177,15 @@
                                     name="sale_id" id="sale_id" required>
                                 <option value="">Select a Sale Order...</option>
                                 @foreach($availableSales as $sale)
-                                    <option value="{{ $sale->id }}" {{ old('sale_id') == $sale->id ? 'selected' : '' }}
-                                    data-currency="{{ $sale->currency->code ?? 'AFN' }}"
-                                            data-exchange="{{ $sale->exchange_rate ?? 66 }}">
+                                    <option value="{{ $sale->id }}" @selected((int) old('sale_id', $prefilledSaleId) === (int) $sale->id)>
                                         #{{ $sale->sale_no }} - {{ $sale->customer->name ?? 'N/A' }}
                                         ({{ $sale->currency->code ?? 'AFN' }})
-                                        <span class="status-badge {{ $sale->status }}">
-                                            {{ ucfirst($sale->status) }}
-                                        </span>
                                     </option>
                                 @endforeach
                             </select>
                             <small class="text-muted">
                                 <i class="bi bi-info-circle me-1"></i>
-                                Only confirmed sales without production orders are shown
+                                Select a confirmed sale. A one-line sale with an approved BOM is filled automatically.
                             </small>
                             @error('sale_id')
                             <div class="invalid-feedback">{{ $message }}</div>
@@ -257,42 +253,24 @@
                             @enderror
                         </div>
 
-                        {{-- ─── STATUS ─── --}}
-                        <div class="col-md-3">
-                            <label class="form-label">{{ __('ui.status') }}</label>
-                            <select class="form-select" name="status" id="status">
-                                <option value="pending">{{ __('ui.pending') }}</option>
-                            </select>
-                            <small class="text-muted">New orders start as Pending</small>
-                        </div>
-
-                        {{-- ─── NOTES ─── --}}
-                        <div class="col-12">
-                            <label class="form-label">{{ __('ui.notes') }}</label>
+                        <details class="col-12" @if($errors->has('notes')) open @endif>
+                            <summary class="fw-semibold">Optional production notes</summary>
+                            <label class="form-label mt-2" for="notes">{{ __('ui.notes') }}</label>
                             <textarea class="form-control @error('notes') is-invalid @enderror"
                                       name="notes" id="notes" rows="3"
                                       placeholder="{{ __('ui.production_order_notes') }}">{{ old('notes') }}</textarea>
                             @error('notes')
                             <div class="invalid-feedback">{{ $message }}</div>
                             @enderror
-                        </div>
+                        </details>
                     </div>
 
-                    {{-- ─── SALE ORDER INFO CARD ─── --}}
-                    <div id="saleInfoCard" class="sale-info-card">
-                        <h6 class="mb-2">
-                            <i class="bi bi-cart-plus me-2"></i> Linked Sale Order Details
-                            <span class="badge bg-primary ms-2" id="saleStatusBadge">{{ __('ui.confirmed') }}</span>
-                        </h6>
-                        <div id="saleDetails">
-                            <!-- Will be populated via AJAX -->
-                        </div>
-                    </div>
+                    <div id="productionPlanningMessage" class="alert alert-danger mt-3" role="alert" hidden></div>
 
                     {{-- ─── BOM PREVIEW ─── --}}
                     <div id="bomPreview" class="bom-preview">
                         <h6 class="mb-2">
-                            <i class="bi bi-list-ul me-2"></i> Material Requirements
+                            <i class="bi bi-list-ul me-2"></i> Review stock availability
                             <span id="bomName" class="badge bg-primary ms-2"></span>
                             <span class="badge currency-badge afn ms-1" id="bomCurrencyBadge">
                                 <i class="bi bi-currency-exchange me-1"></i>
@@ -339,7 +317,7 @@
                     <div class="mt-4 pt-3 border-top">
                         <div class="d-flex gap-2">
                             <button type="submit" class="btn btn-primary" id="submitBtn" disabled>
-                                <i class="bi bi-check2 me-1"></i> Create Production Order
+                                <i class="bi bi-check2 me-1"></i> Create Pending Job
                             </button>
                             <button type="button" class="btn btn-secondary" onclick="window.location.href='{{ route('production-orders.index') }}'">
                                 <i class="bi bi-x-lg me-1"></i> {{ __('ui.cancel') }}
@@ -356,413 +334,119 @@
     <script src="{{ asset('vendor/select2/select2.min.js') }}"></script>
     <script>
         $(document).ready(function() {
-            // ─── Store data ───
-            let currentSaleData = null;
-            let currentBomId = null;
+            const $sale = $('#sale_id');
+            const $submit = $('#submitBtn');
+            const $preview = $('#bomPreview');
+            const $error = $('#productionPlanningMessage');
+            const $materials = $('#bomMaterials');
+            let request;
 
-            // ─── Initialize Select2 ───
-            $('.select2-sale').select2({
-                placeholder: 'Select a Sale Order...',
-                allowClear: true,
-                width: '100%'
-            });
+            $sale.select2({placeholder: 'Select a Sale Order...', allowClear: true, width: '100%'});
 
-            // ─── When Sale Order is selected ───
-            $('#sale_id').on('change', function() {
-                const saleId = $(this).val();
-                if (saleId) {
-                    loadSaleDetails(saleId);
-                } else {
-                    resetForm();
-                }
-            });
-
-            // ─── Load Sale Details ───
-            function loadSaleDetails(saleId) {
-                const $productSelect = $('#product_id');
-                const $bomSelect = $('#bom_id');
-                const $quantityInput = $('#quantity_ordered');
-                const $saleInfoCard = $('#saleInfoCard');
-                const $saleDetails = $('#saleDetails');
-                const $bomPreview = $('#bomPreview');
-                const $submitBtn = $('#submitBtn');
-
-                // Show loading state
-                $productSelect.html('<option value="">{{ __('ui.loading') }}</option>').prop('disabled', true);
-                $bomSelect.html('<option value="">{{ __('ui.loading') }}</option>').prop('disabled', true);
-                $quantityInput.prop('readonly', true);
-                $submitBtn.prop('disabled', true);
-                $bomPreview.hide();
-
-                $.ajax({
-                    url: '/admin/sales/' + saleId + '/details',
-                    method: 'GET',
-                    success: function(response) {
-                        if (response.success) {
-                            currentSaleData = response;
-                            currentBomId = response.bom_id;
-
-                            // ─── Update Sale Info Card ───
-                            let html = `
-                                <div class="sale-detail">
-                                    <span class="label">{{ __('ui.sale_order') }}</span>
-                                    <span class="value">#${response.sale_no}</span>
-                                </div>
-                                <div class="sale-detail">
-                                    <span class="label">{{ __('ui.customer') }}</span>
-                                    <span class="value">${response.customer_name || 'N/A'}</span>
-                                </div>
-                                <div class="sale-detail">
-                                    <span class="label">{{ __('ui.total_amount') }}</span>
-                                    <span class="value">${response.currency_symbol || '؋'}${response.total_amount}</span>
-                                </div>
-                                <div class="sale-detail">
-                                    <span class="label">{{ __('ui.items') }}</span>
-                                    <span class="value">${response.item_count} items</span>
-                                </div>
-                                <div class="sale-detail">
-                                    <span class="label">{{ __('ui.status') }}</span>
-                                    <span class="value">
-                                        <span class="status-badge ${response.status}">
-                                            ${response.status.charAt(0).toUpperCase() + response.status.slice(1)}
-                                        </span>
-                                    </span>
-                                </div>
-                                <div class="sale-detail">
-                                    <span class="label">{{ __('ui.currency') }}</span>
-                                    <span class="value">
-                                        <span class="badge ${response.currency_code === 'AFN' ? 'bg-warning' : 'bg-success'}">
-                                            ${response.currency_code || 'AFN'}
-                                        </span>
-                                        <span class="text-muted ms-2">(1 USD = ${response.exchange_rate || 66} ${response.currency_code || 'AFN'})</span>
-                                    </span>
-                                </div>
-                            `;
-
-                            // ─── Add Sale Items ───
-                            if (response.sale_items && response.sale_items.length > 0) {
-                                html += `
-                                    <div class="sale-detail" style="border-top: 1px solid #e5e7eb; padding-top: 0.5rem; margin-top: 0.5rem;">
-                                        <span class="label" style="font-weight: 600;">Sale Items</span>
-                                    </div>
-                                `;
-                                response.sale_items.forEach(function(item) {
-                                    html += `
-                                        <div class="sale-detail" style="padding-left: 1rem;">
-                                            <span class="label">${item.product_name}</span>
-                                            <span class="value">${item.qty} x ${response.currency_symbol}${item.unit_price} = ${response.currency_symbol}${item.total}</span>
-                                        </div>
-                                    `;
-                                });
-                            }
-
-                            $saleDetails.html(html);
-                            $saleInfoCard.show();
-
-                            // ─── Update Currency Display ───
-                            const currencyCode = response.currency_code || 'AFN';
-                            const currencySymbol = response.currency_symbol || '؋';
-                            const exchangeRate = response.exchange_rate || 66;
-
-                            $('#currencyCodeDisplay').text(currencyCode);
-                            $('#exchangeRateDisplay').text(`1 USD = ${exchangeRate} ${currencyCode}`);
-                            $('#bomCurrencyCode').text(currencyCode);
-
-                            // Update badge color
-                            const badge = $('#bomCurrencyBadge');
-                            badge.removeClass('afn usd');
-                            badge.addClass(currencyCode === 'AFN' ? 'afn' : 'usd');
-
-                            // ─── Set Quantity ───
-                            $quantityInput.val(response.quantity || 1);
-
-                            // ─── Update Sale Status Badge ───
-                            $('#saleStatusBadge').text(response.status.charAt(0).toUpperCase() + response.status.slice(1));
-                            $('#saleStatusBadge').removeClass('bg-primary bg-success bg-warning bg-danger');
-                            if (response.status === 'confirmed') {
-                                $('#saleStatusBadge').addClass('bg-primary');
-                            } else if (response.status === 'delivered') {
-                                $('#saleStatusBadge').addClass('bg-success');
-                            } else if (response.status === 'shipped') {
-                                $('#saleStatusBadge').addClass('bg-warning');
-                            } else {
-                                $('#saleStatusBadge').addClass('bg-secondary');
-                            }
-
-                            // ─── Set Product ───
-                            if (response.product_id) {
-                                $productSelect.html(`
-                                    <option value="${response.product_id}" selected>${response.product_name || 'Product'}</option>
-                                `).prop('disabled', true);
-
-                                // ─── FIX: Set hidden input ───
-                                $('#product_id_hidden').val(response.product_id);
-                            } else {
-                                $productSelect.html('<option value="">No product found</option>').prop('disabled', true);
-                                $('#product_id_hidden').val('');
-                            }
-
-                            // ─── Set BOM ───
-                            if (response.bom_id) {
-                                const bomDisplayText = response.bom_code ? `${response.bom_code} - ${response.bom_name || 'BOM'}` : `BOM #${response.bom_id}`;
-                                $bomSelect.html(`
-                                    <option value="${response.bom_id}" selected>${bomDisplayText}</option>
-                                `).prop('disabled', true);
-
-                                // ─── FIX: Set hidden input ───
-                                $('#bom_id_hidden').val(response.bom_id);
-
-                                // ─── Load BOM details ───
-                                const quantity = $('#quantity_ordered').val() || 1;
-                                const currencyCode = $('#currencyCodeDisplay').text();
-                                const exchangeRate = parseFloat($('#exchangeRateDisplay').text().split('=')[1]) || 66;
-
-                                fetchBomDetails(response.bom_id, quantity, currencyCode, exchangeRate);
-                            } else {
-                                $bomSelect.html('<option value="">No BOM found</option>').prop('disabled', true);
-                                $('#bom_id_hidden').val('');
-                                $submitBtn.prop('disabled', false);
-                            }
-
-                            $submitBtn.prop('disabled', false);
-                        } else {
-                            alert('Error loading sale details: ' + (response.message || 'Unknown error'));
-                            resetForm();
-                        }
-                    },
-                    error: function(xhr) {
-                        let errorMsg = 'Error loading sale details.';
-                        if (xhr.responseJSON && xhr.responseJSON.message) {
-                            errorMsg = xhr.responseJSON.message;
-                        }
-                        alert(errorMsg);
-                        resetForm();
-                    }
-                });
+            function resetPlan() {
+                $submit.prop('disabled', true);
+                $preview.hide();
+                $error.attr('hidden', true).text('');
+                $('#product_id, #bom_id').empty().append(new Option(@json(__('ui.select_sale_order_first')), ''));
+                $('#product_id_hidden, #bom_id_hidden').val('');
+                $('#quantity_ordered').val('');
+                $('#currencyCodeDisplay, #bomCurrencyCode, #exchangeRateDisplay').text('—');
             }
 
-            // ─── Fetch BOM Details ───
-            function fetchBomDetails(bomId, quantity, currencyCode, exchangeRate) {
-                const $preview = $('#bomPreview');
-                const $materials = $('#bomMaterials');
-                const $totalCost = $('#bomTotalCost');
-                const $workCost = $('#bomWorkCost');
-                const $workPercentage = $('#bomWorkPercentage');
-                const $priceOverrideRow = $('#bomPriceOverrideRow');
-                const $priceOverride = $('#bomPriceOverride');
-                const $totalCostWithOverhead = $('#bomTotalCostWithOverhead');
-                const $costPerUnit = $('#bomCostPerUnit');
-                const $shortageWarning = $('#bomShortageWarning');
-                const $shortageMessage = $('#bomShortageMessage');
-                const $submitBtn = $('#submitBtn');
+            const amount = (value, digits = 2) => Number(value || 0).toFixed(digits);
+
+            function loadPlan() {
+                if (request) request.abort();
+                const saleId = $sale.val();
+                resetPlan();
+                if (!saleId) return;
 
                 $preview.show();
-                $materials.html('<div class="text-muted"><span class="spinner-border spinner-border-sm me-2"></span> Loading material requirements...</div>');
-                $shortageWarning.hide();
-                $submitBtn.prop('disabled', true);
+                $materials.text('Checking approved recipe and stock…');
+                $('#bomSummary').hide();
+                $('#bomName').text('');
 
-                const currencySymbol = currencyCode === 'AFN' ? '؋' : '$';
-
-                $.ajax({
+                request = $.ajax({
                     url: '{{ route("production-orders.materials") }}',
                     method: 'POST',
+                    headers: {Accept: 'application/json'},
                     data: {
                         _token: '{{ csrf_token() }}',
-                        sale_id: $('#sale_id').val(),
-                        quantity: quantity
-                    },
-                    success: function(response) {
-                        if (response.success) {
-                            const bomName = $('#bom_id option:selected').text() || 'BOM';
-                            $('#bomName').text(bomName);
-
-                            const summary = response.summary || {};
-                            const requirements = response.requirements || [];
-
-                            // ─── Use the sale currency consistently for display ───
-                            const useUsd = currencyCode === 'USD';
-                            const materialCost = Number(useUsd ? (summary.material_cost_usd || 0) : (summary.material_cost_afn || 0));
-                            const workPercentage = Number(summary.work_percentage ?? 40);
-                            const standardWorkProfit = Number(useUsd
-                                ? (summary.standard_work_profit_usd || 0)
-                                : (summary.standard_work_profit_afn || 0));
-                            const priceOverrideAmount = Number(useUsd
-                                ? (summary.price_override_usd || 0)
-                                : (summary.price_override_afn || 0));
-                            const hasManualPriceOverride = summary.has_manual_price_override === true;
-                            const totalCost = Number(useUsd ? (summary.total_cost_usd || 0) : (summary.total_cost_afn || 0));
-                            const costPerUnit = Number(useUsd ? (summary.cost_per_unit_usd || 0) : (summary.cost_per_unit_afn || 0));
-
-                            // ─── Display material requirements ───
-                            if (requirements.length > 0) {
-                                let html = '';
-                                requirements.forEach(function(req) {
-                                    const isAvailable = req.is_available ?? (req.available_stock >= req.total_required);
-                                    const statusIcon = isAvailable
-                                        ? '<i class="bi bi-check-circle text-success"></i>'
-                                        : '<i class="bi bi-exclamation-triangle text-danger"></i>';
-
-                                    const displayedRequirementCost = Number(useUsd ? (req.total_cost_usd || 0) : (req.total_cost_afn || 0));
-
-                                    html += `
-                                        <div class="material-item">
-                                            <span class="material-name">
-                                                ${statusIcon}
-                                                ${req.material_name}
-                                                <small class="text-muted">(${req.category || 'Uncategorized'})</small>
-                                            </span>
-                                            <span class="material-qty">
-                                                ${(req.total_required || 0).toFixed(4)} ${req.unit || 'kg'}
-                                                <span class="text-muted">(Stock: ${(req.available_stock || 0).toFixed(4)} ${req.unit || 'kg'})</span>
-                                                <span class="fw-semibold ms-2">${currencySymbol}${displayedRequirementCost.toFixed(2)}</span>
-                                            </span>
-                                        </div>
-                                    `;
-                                });
-                                $materials.html(html);
-                            } else {
-                                $materials.html('<div class="text-muted">No materials required for this BOM.</div>');
-                            }
-
-                            // ─── Production cost and commercial profit are separate ───
-                            // Standard Work / Profit is the client's configured commercial
-                            // profit component and remains visible even when physical cost
-                            // cannot be estimated. A manual selling-price change is shown
-                            // separately as "Price Override"; there is no generic
-                            // sale-total-minus-production-cost "Expected Profit" on this screen.
-                            $workPercentage.text(workPercentage.toFixed(2).replace(/\.00$/, ''));
-                            $workCost.text(currencySymbol + standardWorkProfit.toFixed(2));
-
-                            if (hasManualPriceOverride) {
-                                const overridePrefix = priceOverrideAmount > 0 ? '+' : (priceOverrideAmount < 0 ? '-' : '');
-                                $priceOverride
-                                    .text(overridePrefix + currencySymbol + Math.abs(priceOverrideAmount).toFixed(2))
-                                    .removeClass('text-success text-danger text-muted')
-                                    .addClass(priceOverrideAmount > 0 ? 'text-success' : (priceOverrideAmount < 0 ? 'text-danger' : 'text-muted'));
-                                $priceOverrideRow.show();
-                            } else {
-                                $priceOverrideRow.hide();
-                                $priceOverride.text(currencySymbol + '0.00');
-                            }
-
-                            // If any material lacks a valid roll/KG cost basis, mirror the
-                            // Sale Order: show "Unavailable" instead of inventing a production cost.
-                            const rollWeightMissing = requirements.some(r => r.roll_weight_missing === true);
-                            if (rollWeightMissing) {
-                                $totalCost.text('Unavailable');
-                                $totalCostWithOverhead.text('Unavailable — valid roll/KG cost basis required');
-                                $costPerUnit.text('Unavailable');
-                            } else {
-                                $totalCost.text(currencySymbol + materialCost.toFixed(2));
-                                $totalCostWithOverhead.text(currencySymbol + totalCost.toFixed(2));
-                                $costPerUnit.text(currencySymbol + costPerUnit.toFixed(2));
-                            }
-
-                            // ─── Check for shortages ───
-                            const hasShortage = response.has_shortage || false;
-
-                            if (hasShortage) {
-                                const shortages = requirements.filter(r =>
-                                    (r.shortage || 0) > 0 || r.available_stock < r.total_required
-                                );
-
-                                let message = '⚠️ Material shortages detected:<br>';
-                                if (shortages.length > 0) {
-                                    shortages.forEach(s => {
-                                        const shortageQty = s.shortage || (s.total_required - s.available_stock);
-                                        message += `- ${s.material_name}: Need ${(s.total_required || 0).toFixed(4)} ${s.unit || 'unit'}, Available: ${(s.available_stock || 0).toFixed(4)} ${s.unit || 'unit'}<br>`;
-                                    });
-                                } else {
-                                    message += 'Some materials are short in stock. Please check availability.';
-                                }
-
-                                $shortageMessage.html(message);
-                                $shortageWarning.removeClass('shortage-warning');
-                                $shortageWarning.addClass('shortage-danger');
-                                $shortageWarning.show();
-                                $submitBtn.prop('disabled', true);
-                            } else {
-                                $shortageWarning.hide();
-                                $submitBtn.prop('disabled', false);
-                            }
-                        } else {
-                            $materials.html('<div class="text-danger"><i class="bi bi-exclamation-circle me-1"></i> ' + (response.message || 'Error loading BOM details.') + '</div>');
-                            $submitBtn.prop('disabled', true);
-                        }
-                    },
-                    error: function(xhr) {
-                        let errorMsg = 'Error loading BOM details.';
-                        if (xhr.responseJSON && xhr.responseJSON.message) {
-                            errorMsg = xhr.responseJSON.message;
-                        }
-                        $materials.html('<div class="text-danger"><i class="bi bi-exclamation-circle me-1"></i> ' + errorMsg + '</div>');
-                        $submitBtn.prop('disabled', true);
+                        sale_id: saleId,
+                        production_plan: 1
                     }
+                }).done(function (response) {
+                    if ($sale.val() !== saleId) return;
+                    const plan = response.plan;
+                    const summary = response.summary || {};
+                    const requirements = response.requirements || [];
+                    if (!plan) return;
+
+                    $('#product_id').empty().append(new Option(plan.product_name, plan.product_id, true, true));
+                    $('#bom_id').empty().append(new Option(plan.bom_label, plan.bom_id, true, true));
+                    $('#product_id_hidden').val(plan.product_id);
+                    $('#bom_id_hidden').val(plan.bom_id);
+                    $('#quantity_ordered').val(plan.quantity);
+                    $('#currencyCodeDisplay, #bomCurrencyCode').text(plan.currency_code);
+                    $('#exchangeRateDisplay').text('1 USD = ' + plan.exchange_rate + ' ' + plan.currency_code);
+                    $('#bomName').text(plan.bom_label);
+
+                    // The endpoint sends legacy AFN and USD views; never label an
+                    // AFN figure with the symbol of a third currency.
+                    const afn = plan.currency_code === 'AFN';
+                    const code = afn ? 'afn' : 'usd';
+                    const symbol = afn ? '؋' : '$';
+                    const money = (value) => symbol + amount(value);
+                    $('#bomCurrencyCode').text(afn ? 'AFN' : 'USD');
+                    $('#bomCurrencyBadge').toggleClass('afn', afn).toggleClass('usd', !afn);
+                    $materials.empty();
+
+                    for (const material of requirements) {
+                        const unit = material.unit || 'unit';
+                        const shortage = Number(material.shortage || 0) > 0.000001;
+                        const status = shortage ? 'Short' : 'Available';
+                        $('<div>', {class: 'material-item'})
+                            .append($('<span>', {class: 'material-name'}).text(material.material_name))
+                            .append($('<span>', {class: 'material-qty'}).text(
+                                amount(material.total_required, 4) + ' ' + unit + ' needed · '
+                                + amount(material.available_stock, 4) + ' ' + unit + ' in stock · ' + status
+                            )).appendTo($materials);
+                    }
+
+                    const missingBasis = requirements.some(material => material.roll_weight_missing === true);
+                    $('#bomTotalCost').text(missingBasis ? 'Unavailable' : money(summary['material_cost_' + code]));
+                    $('#bomTotalCostWithOverhead').text(missingBasis
+                        ? 'Unavailable — valid roll/KG cost basis required'
+                        : money(summary['total_cost_' + code]));
+                    $('#bomCostPerUnit').text(missingBasis ? 'Unavailable' : money(summary['cost_per_unit_' + code]));
+                    $('#bomWorkPercentage').text(amount(summary.work_percentage).replace(/\.00$/, ''));
+                    $('#bomWorkCost').text(money(summary['standard_work_profit_' + code]));
+                    $('#bomPriceOverrideRow').toggle(summary.has_manual_price_override === true);
+                    $('#bomPriceOverride').text(money(summary['price_override_' + code]));
+
+                    const hasWarning = response.has_shortage || missingBasis || !requirements.length;
+                    $('#bomShortageWarning').toggle(hasWarning);
+                    $('#bomShortageMessage').text(missingBasis
+                        ? 'Confirm a paper roll batch with a valid weight before creating the job.'
+                        : !requirements.length
+                            ? 'No materials were found for this recipe. Review the BOM first.'
+                            : 'You can save the pending job now. At Start Production, choose a run quantity supported by current stock.');
+                    $('#bomSummary').show();
+                    $submit.prop('disabled', missingBasis || !requirements.length);
+                }).fail(function (xhr, status) {
+                    if (status === 'abort' || $sale.val() !== saleId) return;
+                    resetPlan();
+                    $error.attr('hidden', false).text(xhr.responseJSON?.message || 'Unable to check this production plan.');
                 });
             }
 
-            // ─── Reset Form ───
-            function resetForm() {
-                $('#product_id').html('<option value="">{{ __('ui.select_sale_order_first') }}</option>').prop('disabled', true);
-                $('#bom_id').html('<option value="">{{ __('ui.select_sale_order_first') }}</option>').prop('disabled', true);
-                $('#quantity_ordered').val(1).prop('readonly', true);
-                $('#saleInfoCard').hide();
-                $('#bomPreview').hide();
-                $('#bomPriceOverrideRow').hide();
-                $('#bomPriceOverride').text('؋0.00').removeClass('text-success text-danger').addClass('text-muted');
-                $('#submitBtn').prop('disabled', true);
-                $('#currencyCodeDisplay').text('AFN');
-                $('#exchangeRateDisplay').text('1 USD = 66 AFN');
-                $('#bomCurrencyCode').text('AFN');
-                const badge = $('#bomCurrencyBadge');
-                badge.removeClass('afn usd');
-                badge.addClass('afn');
+            $sale.on('change', loadPlan);
+            if ($sale.val()) loadPlan();
 
-                // ─── Clear hidden inputs ───
-                $('#product_id_hidden').val('');
-                $('#bom_id_hidden').val('');
-            }
-
-            // ─── Validate form before submit ───
-            $('#productionOrderForm').on('submit', function(e) {
-                const saleId = $('#sale_id').val();
-                const productId = $('#product_id_hidden').val();
-                const bomId = $('#bom_id_hidden').val();
-                const quantity = $('#quantity_ordered').val();
-
-                if (!saleId) {
-                    e.preventDefault();
-                    alert('Please select a Sale Order.');
-                    return false;
+            $('#productionOrderForm').on('submit', function (event) {
+                if ($submit.prop('disabled') || !$('#product_id_hidden').val() || !$('#bom_id_hidden').val()) {
+                    event.preventDefault();
                 }
-
-                if (!productId) {
-                    e.preventDefault();
-                    alert('Product ID is missing. Please select a sale order again.');
-                    return false;
-                }
-
-                if (!bomId) {
-                    e.preventDefault();
-                    alert('BOM ID is missing. Please select a sale order again.');
-                    return false;
-                }
-
-                if (!quantity || parseInt(quantity) <= 0) {
-                    e.preventDefault();
-                    alert('Please enter a valid quantity.');
-                    return false;
-                }
-
-                // Check if BOM preview is loaded and has no shortages
-                const hasShortage = $('#bomShortageWarning').is(':visible');
-                if (hasShortage) {
-                    e.preventDefault();
-                    alert('Cannot create production order due to material shortages. Please purchase more stock first.');
-                    return false;
-                }
-
-                return true;
             });
         });
     </script>

@@ -12,6 +12,8 @@ use Illuminate\Support\Str;
 
 class BOM extends Model
 {
+    public const QUICK_DRAFT_PREFIX = 'BOM-QD-';
+
     use HasFactory, SoftDeletes, BelongsToBusinessUnit;
 
     protected $table = 'boms';
@@ -151,6 +153,11 @@ class BOM extends Model
     public function revisions()
     {
         return $this->hasMany(self::class, 'supersedes_bom_id');
+    }
+
+    public function requiresQuickDraftApproval(): bool
+    {
+        return $this->status === 'draft' && str_starts_with((string) $this->code, self::QUICK_DRAFT_PREFIX);
     }
 
     public function getIsLockedAttribute(): bool

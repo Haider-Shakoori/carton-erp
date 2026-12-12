@@ -14,6 +14,7 @@ use App\Models\PurchaseItem;
 use App\Models\BoardProfile;
 use App\Services\CartonSpecificationService;
 use Illuminate\Http\Request;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
@@ -231,7 +232,8 @@ class BOMController extends Controller
                     $bom = $specification->persistTechnicalBom(
                         $result,
                         (int) $validated['product_id'],
-                        Auth::id()
+                        Auth::id(),
+                        asDraft: true
                     );
 
                     if (! empty($size['name'])) {
@@ -242,6 +244,8 @@ class BOMController extends Controller
                         'id' => (int) $bom->id,
                         'code' => $bom->code,
                         'name' => $bom->name,
+                        'status' => $bom->status,
+                        'url' => route('bom.show', $bom),
                         'selling_price_afn' => round((float) $result['commercial']['selling_price_afn_per_unit'], 2),
                     ];
                 })->values()->all();
@@ -251,17 +255,17 @@ class BOMController extends Controller
                 return response()->json([
                     'success' => true,
                     'message' => count($created) === 1
-                        ? 'BOM created successfully.'
-                        : count($created) . ' BOMs created successfully.',
+                        ? 'BOM draft saved. Review and approve it before use.'
+                        : count($created) . ' BOM drafts saved. Review and approve them before use.',
                     'data' => ['boms' => $created],
                 ]);
             }
 
             return redirect()
-                ->route('bom.index')
+                ->route(count($created) === 1 ? 'bom.show' : 'bom.index', count($created) === 1 ? [$created[0]['id']] : [])
                 ->with('success', count($created) === 1
-                    ? 'BOM created successfully.'
-                    : count($created) . ' BOMs created successfully.');
+                    ? 'BOM draft saved. Review and approve it before use.'
+                    : count($created) . ' BOM drafts saved. Review and approve them before use.');
         } catch (\Throwable $e) {
             Log::error('Simple BOM builder failed', [
                 'user_id' => Auth::id(),
@@ -281,8 +285,9 @@ class BOMController extends Controller
 
     private function validateSimpleBomRequest(Request $request): array
     {
-        return $request->validate([
+        $validated = $request->validate([
             'product_id' => 'required|exists:products,id',
+            'ply' => 'nullable|integer|min:1|max:20',
             'board_profile_id' => 'required|exists:board_profiles,id',
             'box_style' => 'required|string|max:20',
             'dimension_unit' => 'required|string|in:inch,in,cm,mm',
@@ -298,6 +303,15 @@ class BOMController extends Controller
             'sizes.*.width' => 'required|numeric|gt:0',
             'sizes.*.height' => 'required|numeric|gt:0',
         ]);
+
+        if (! Product::finishedGoods()->where('is_active', true)->whereKey($validated['product_id'])->exists()) {
+            throw ValidationException::withMessages(['product_id' => 'Select an active finished product.']);
+        }
+        if (isset($validated['ply']) && ! BoardProfile::active()->whereKey($validated['board_profile_id'])->where('ply', $validated['ply'])->exists()) {
+            throw ValidationException::withMessages(['board_profile_id' => 'Select a board preset that matches the chosen ply.']);
+        }
+
+        return $validated;
     }
 
     private function simpleSpecPayload(array $validated, array $size): array
@@ -1382,7 +1396,7 @@ class BOMController extends Controller
                 'work_percentage' => $request->work_percentage ?? 40,
                 'exchange_rate' => $exchangeRate,
                 'exchange_rate_updated_at' => now(),
-                'is_active' => $request->has('is_active'),
+                'is_active' => ! $bom->requiresQuickDraftApproval() && $request->has('is_active'),
                 'updated_by' => Auth::id()
             ]);
 
@@ -1644,6 +1658,10 @@ class BOMController extends Controller
     public function toggleStatus(BOM $bom)
     {
         try {
+            if ($bom->requiresQuickDraftApproval()) {
+                return back()->with('error', 'Review this BOM and use Approve & Lock before it can be used.');
+            }
+
             if ($bom->status !== 'active') {
                 // The legacy toggle endpoint must respect the same release
                 // gate as governed BOM approvals. Existing client placeholders

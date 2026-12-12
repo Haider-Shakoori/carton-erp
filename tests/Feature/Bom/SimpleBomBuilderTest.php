@@ -1,9 +1,12 @@
 <?php
 
 use App\Http\Middleware\CheckPermissionWithFeedback;
+use App\Models\Account;
 use App\Models\BoardProfile;
 use App\Models\BoardProfileLayer;
 use App\Models\BOM;
+use App\Models\Sale;
+use App\Services\BOMGovernanceService;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -209,6 +212,8 @@ it('renders the quick BOM builder while keeping the advanced builder available',
         ->assertSee('Quick BOM Builder')
         ->assertSee('Board Preset')
         ->assertSee('Add Another Size')
+        ->assertSee('Calculate & Save Draft')
+        ->assertSee('Advanced options')
         ->assertSee('Advanced BOM Builder')
         ->assertSee('Standard Work / Profit');
 });
@@ -233,7 +238,7 @@ it('previews multiple carton sizes through the canonical specification engine', 
         ->and((float) $response->json('data.previews.0.material_kg_per_unit'))->toBeGreaterThan(0);
 });
 
-it('creates one production-ready BOM per submitted size', function () {
+it('calculates one inactive draft per submitted size without activating any recipe', function () {
     $fx = simpleBomBuilderFixtures();
 
     $response = $this
@@ -244,7 +249,9 @@ it('creates one production-ready BOM per submitted size', function () {
     $response
         ->assertOk()
         ->assertJsonPath('success', true)
-        ->assertJsonCount(2, 'data.boms');
+        ->assertJsonCount(2, 'data.boms')
+        ->assertJsonPath('data.boms.0.status', 'draft')
+        ->assertJsonPath('data.boms.1.status', 'draft');
 
     expect(BOM::query()->withoutGlobalScope('business_unit')->where('name', 'Quick 120ml')->exists())->toBeTrue()
         ->and(BOM::query()->withoutGlobalScope('business_unit')->where('name', 'Quick 250ml')->exists())->toBeTrue();
@@ -256,6 +263,74 @@ it('creates one production-ready BOM per submitted size', function () {
         ->firstOrFail();
 
     expect($bom->items->count())->toBeGreaterThanOrEqual(6)
+        ->and($bom->requiresQuickDraftApproval())->toBeTrue()
+        ->and($bom->is_active)->toBeFalse()
         ->and((float) $bom->work_percentage)->toBe(40.0)
         ->and((float) $bom->selling_price_afn)->toBeGreaterThan(0);
+});
+
+
+it('rejects a board preset whose ply differs from the chosen ply', function () {
+    $fx = simpleBomBuilderFixtures();
+
+    $this->withoutMiddleware(CheckPermissionWithFeedback::class)
+        ->actingAs($fx['user'])
+        ->postJson(route('bom.simple-preview'), simpleBomPayload($fx) + ['ply' => 3])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('board_profile_id');
+
+    $this->postJson(route('bom.simple-store'), simpleBomPayload($fx) + ['ply' => 3])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('board_profile_id');
+    expect(BOM::query()->withoutGlobalScope('business_unit')->where('name', 'Quick 120ml')->exists())->toBeFalse();
+});
+
+it('offers only an effective approved quick recipe for prefill and prevents using its draft in a sale', function () {
+    $fx = simpleBomBuilderFixtures();
+    $productId = $fx['materials']['Quick BOM Finished Carton'];
+    $this->withoutMiddleware(CheckPermissionWithFeedback::class)->actingAs($fx['user']);
+
+    $firstDraftResponse = $this->postJson(route('bom.simple-store'), simpleBomPayload($fx) + ['ply' => 5]);
+    $firstDraftResponse->assertOk()->assertJsonPath('data.boms.0.status', 'draft');
+    $draft = BOM::findOrFail($firstDraftResponse->json('data.boms.0.id'));
+    $otherDraft = BOM::findOrFail($firstDraftResponse->json('data.boms.1.id'));
+    $this->from(route('bom.index'))->post(route('bom.toggle-status', $draft))
+        ->assertRedirect(route('bom.index'))->assertSessionHas('error');
+
+    $cid = DB::table('currencies')->where('code', 'USD')->value('id');
+    $customer = Account::create([
+        'name' => 'QA Quick BOM Customer',
+        'code' => 'QA-QUICK-BOM-CUS',
+        'account_type' => Account::TYPE_CUSTOMER,
+        'is_active' => true,
+        'created_by' => $fx['user']->id,
+    ]);
+    $sale = Sale::create([
+        'sale_no' => 'QA-QUICK-BOM-SALE',
+        'sale_date' => now()->toDateString(),
+        'currency_id' => $cid,
+        'customer_id' => $customer->id,
+        'exchange_rate' => 66,
+        'status' => 'draft',
+    ]);
+
+    $this->postJson(route('admin.sales.add-item-with-bom'), [
+        'sale_id' => $sale->id, 'product_id' => $productId, 'bom_id' => $draft->id,
+        'qty' => 1, 'pricing_mode' => 'saved',
+    ])->assertUnprocessable()->assertJsonPath('success', false);
+    expect($sale->items()->count())->toBe(0);
+
+    $this->get(route('admin.sales.show', $sale))->assertOk()
+        ->assertViewHas('productBoms', fn ($values) => ($values[$productId] ?? []) === []);
+
+    app(BOMGovernanceService::class)->approveRevision($draft, $fx['user']);
+    expect($draft->fresh()->is_effective)->toBeTrue()
+        ->and($otherDraft->fresh()->requiresQuickDraftApproval())->toBeTrue();
+
+    $this->get(route('admin.sales.show', $sale))->assertOk()
+        ->assertViewHas('productBoms', fn ($values) =>
+            count($values[$productId] ?? []) === 1
+            && $values[$productId][0]['id'] === $draft->id
+            && $values[$productId][0]['prefill_approved'] === true
+        );
 });

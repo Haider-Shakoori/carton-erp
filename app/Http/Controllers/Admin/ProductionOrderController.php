@@ -17,6 +17,7 @@ use App\Models\Transaction;
 use App\Services\SaleProfitService;
 use App\Services\StockDeductionService;
 use App\Services\ProductionControlService;
+use App\Services\ProductionSaleSelection;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Auth;
@@ -62,7 +63,7 @@ class ProductionOrderController extends Controller
     /**
      * Show the form for creating a new production order.
      */
-    public function create()
+    public function create(Request $request)
     {
         $products = Product::finishedGoods()
             ->where('is_active', true)
@@ -78,9 +79,11 @@ class ProductionOrderController extends Controller
         $availableSales = Sale::whereNull('production_order_id')
             ->where('status', 'confirmed')
             ->where('is_produced', false)
-            ->with('customer')
+            ->with(['customer', 'currency'])
             ->orderBy('created_at', 'desc')
             ->get();
+
+        $prefilledSaleId = $request->integer('sale_id');
 
         // ─── GET DEFAULT CURRENCY FOR DISPLAY ───
         $defaultCurrency = Currency::where('is_default', true)->first();
@@ -92,6 +95,7 @@ class ProductionOrderController extends Controller
             'products',
             'boms',
             'availableSales',
+            'prefilledSaleId',
             'currencyCode',
             'currencySymbol',
             'exchangeRate'
@@ -104,6 +108,10 @@ class ProductionOrderController extends Controller
 
     public function store(Request $request)
     {
+        if ($request->boolean('production_plan')) {
+            abort_unless($request->user()?->can('view sales'), 403);
+        }
+
         // ─── LOG 1: Request received ───
         \Log::info('Production Order Store - Request Received', [
             'request_data' => $request->all(),
@@ -120,7 +128,12 @@ class ProductionOrderController extends Controller
             $validated = $request->validate([
                 'product_id' => 'required|exists:products,id',
                 'bom_id' => 'required|exists:boms,id',
-                'sale_id' => 'nullable|exists:sales,id',
+                'sale_id' => [
+                    \Illuminate\Validation\Rule::requiredIf($request->boolean('production_plan')),
+                    'nullable',
+                    'exists:sales,id',
+                ],
+                'production_plan' => 'nullable|boolean',
                 'quantity_ordered' => 'required|numeric|min:1',
                 'start_date' => 'required|date|after_or_equal:today',
                 'notes' => 'nullable|string',
@@ -133,12 +146,38 @@ class ProductionOrderController extends Controller
 
             DB::beginTransaction();
 
+            // Revalidate the shortcut at submission. Existing non-shortcut
+            // integrations keep their own line/quantity workflow.
+            $sale = null;
+            $line = null;
+            $quickPlan = $request->boolean('production_plan');
+            if (! empty($validated['sale_id'])) {
+                $sale = Sale::query()->lockForUpdate()->findOrFail($validated['sale_id']);
+                if ($quickPlan) {
+                    $line = app(ProductionSaleSelection::class)->line($sale);
+
+                    if ((int) $line->product_id !== (int) $validated['product_id']
+                        || (int) $line->bom_id !== (int) $validated['bom_id']
+                        || abs((float) $line->qty - (float) $validated['quantity_ordered']) > 0.000001) {
+                        throw \Illuminate\Validation\ValidationException::withMessages([
+                            'sale_id' => 'The confirmed sale or approved recipe changed. Reopen the plan and review stock again.',
+                        ]);
+                    }
+                }
+            }
+
             // ─── LOG 4: Fetching BOM ───
             \Log::info('Production Order Store - Fetching BOM', [
                 'bom_id' => $request->bom_id
             ]);
 
             $bom = BOM::with('items.material')->findOrFail($request->bom_id);
+            if ($bom->requiresQuickDraftApproval()
+                || ($quickPlan && (! $bom->is_effective || (int) $bom->product_id !== (int) $validated['product_id']))) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'bom_id' => 'Production requires a currently approved BOM for the selected carton.',
+                ]);
+            }
 
             \Log::info('Production Order Store - BOM found', [
                 'bom_id' => $bom->id,
@@ -158,10 +197,7 @@ class ProductionOrderController extends Controller
                 // ─── SALE-LINKED: use the authoritative physical costing rules ───
                 // (Same path as the Sale Profit Service and the create-page preview:
                 // manual BOM snapshot + calculateStockKgPerUnit + landed USD/kg.)
-                $sale = Sale::with([
-                    'items', 'items.bom.items', 'items.bom.items.material',
-                    'items.product',
-                ])->find($request->sale_id);
+                $sale->loadMissing(['items.bom.items.material']);
 
                 $saleProfitService = new SaleProfitService();
                 $materialRows = $sale
@@ -261,12 +297,11 @@ class ProductionOrderController extends Controller
                 'quantity' => $request->quantity_ordered,
             ]);
 
-            $linkedSaleId = $request->sale_id ? (int) $request->sale_id : null;
-            $linkedSaleItemId = null;
-
-            if ($linkedSaleId) {
+            $linkedSaleId = $sale?->id;
+            $linkedSaleItemId = $line?->id;
+            if ($sale && ! $quickPlan) {
                 $candidateItems = SaleItem::query()
-                    ->where('sale_id', $linkedSaleId)
+                    ->where('sale_id', $sale->id)
                     ->where('product_id', (int) $request->product_id)
                     ->when($request->bom_id, fn ($query) => $query->where('bom_id', (int) $request->bom_id))
                     ->orderBy('id')
@@ -291,6 +326,8 @@ class ProductionOrderController extends Controller
                 'order_number' => 'PROD-' . date('Y') . '-' . strtoupper(uniqid()),
                 'product_id' => $request->product_id,
                 'bom_id' => $request->bom_id,
+                'sale_id' => $quickPlan ? $linkedSaleId : null,
+                'sale_item_id' => $quickPlan ? $linkedSaleItemId : null,
                 'quantity_ordered' => $request->quantity_ordered,
                 'quantity_produced' => 0,
                 'status' => 'pending',
@@ -338,7 +375,6 @@ class ProductionOrderController extends Controller
                     'sale_id' => $request->sale_id
                 ]);
 
-                $sale = Sale::find($request->sale_id);
                 if ($sale) {
                     $sale->production_order_id = $order->id;
                     $sale->save();
@@ -445,6 +481,13 @@ class ProductionOrderController extends Controller
             'notes' => 'nullable|string',
         ]);
 
+        $bom = BOM::query()->findOrFail($validated['bom_id']);
+        if ($bom->requiresQuickDraftApproval()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'bom_id' => 'Review and approve this new BOM before using it in a production order.',
+            ]);
+        }
+
         $productionOrder->fill($validated);
         $productionOrder->save();
 
@@ -494,7 +537,7 @@ class ProductionOrderController extends Controller
 
                 $currentConsumption = DB::table('production_material_consumptions')
                     ->where('production_order_id', $productionOrder->id)
-                    ->selectRaw('material_id, SUM(actual_quantity) AS actual_quantity, SUM(wastage_quantity) AS wastage_quantity')
+                    ->selectRaw('material_id, SUM(actual_quantity) AS actual_quantity, SUM(wastage_quantity) AS wastage_quantity, SUM(total_cost_usd) AS total_cost_usd')
                     ->groupBy('material_id')
                     ->get()
                     ->keyBy(fn ($row) => (int) $row->material_id);
@@ -601,6 +644,7 @@ class ProductionOrderController extends Controller
                             'planned_run_quantity' => $plannedRunQty,
                             'current_actual_quantity' => (float) ($current->actual_quantity ?? 0),
                             'current_wastage_quantity' => (float) ($current->wastage_quantity ?? 0),
+                            'current_cost_usd' => (float) ($current->total_cost_usd ?? 0),
                             'is_roll_based' => $rollMaterialIds->contains($materialId),
                             'is_formula_based' => (bool) ($row['is_formula_based'] ?? false),
                             'formula_types' => $row['formula_types'] ?? [],
@@ -1502,6 +1546,12 @@ class ProductionOrderController extends Controller
      */
     public function getProductionMaterials(Request $request)
     {
+        // Prefilling the sale does not remove the sales-view permission that
+        // the original, separate sale-details request required.
+        if ($request->boolean('production_plan')) {
+            abort_unless($request->user()?->can('view sales'), 403);
+        }
+
         $request->validate([
             'sale_id' => 'required|exists:sales,id',
         ]);
@@ -1511,7 +1561,10 @@ class ProductionOrderController extends Controller
             'items.product', 'currency',
         ])->findOrFail($request->sale_id);
 
-        $quantity = (float) $sale->items->sum('qty');
+        $line = $request->boolean('production_plan')
+            ? app(ProductionSaleSelection::class)->line($sale)
+            : null;
+        $quantity = (float) ($line?->qty ?? $sale->items->sum('qty'));
 
         $sp = new SaleProfitService();
         $requirements = $sp->productionMaterialRequirements($sale, $quantity);
@@ -1533,6 +1586,16 @@ class ProductionOrderController extends Controller
 
         return response()->json([
             'success' => true,
+            'plan' => $line ? [
+                'sale_number' => $sale->sale_no,
+                'product_id' => (int) $line->product_id,
+                'product_name' => $line->product->name,
+                'bom_id' => (int) $line->bom_id,
+                'bom_label' => $line->bom->code.' — '.$line->bom->name,
+                'quantity' => $quantity,
+                'currency_code' => $sale->currency?->code ?? 'AFN',
+                'exchange_rate' => (float) ($sale->exchange_rate ?? 66),
+            ] : null,
             'requirements' => $requirements,
             'has_shortage' => $hasShortage,
             'summary' => [
