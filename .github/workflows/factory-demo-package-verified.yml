@@ -1,0 +1,56 @@
+name: Package Verified Factory Demo
+on:
+  push:
+    branches: ['demo/factory-client-20261213']
+    paths: ['.github/workflows/factory-demo-package-verified.yml']
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  release-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require passing regression jobs for the pinned source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "/repos/$GITHUB_REPOSITORY/actions/runs/48985794488" | jq -e --arg sha '925bdcd227d0a60a7c3aac7da2f13ae9db4a9985' '.head_sha == $sha and .head_branch == "demo/factory-client-20261213" and .status == "completed"'
+          gh api "/repos/$GITHUB_REPOSITORY/actions/runs/48985794488/jobs" | jq -e '[.jobs[] | select((.name == "qa" or .name == "browser-smoke" or .name == "Financial, inventory, access, CSV and operations") and .status == "completed" and .conclusion == "success") | .name] | unique | length == 3'
+      - uses: actions/checkout@v7
+        with:
+          ref: '925bdcd227d0a60a7c3aac7da2f13ae9db4a9985'
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, dom, fileinfo, mysql, pdo_mysql, bcmath, intl, curl
+          coverage: none
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Audit and create deployment assets for this exact commit
+        run: |
+          test "$(git rev-parse HEAD)" = '925bdcd227d0a60a7c3aac7da2f13ae9db4a9985'
+          composer audit --locked --no-interaction
+          npm ci --no-fund
+          npm audit --audit-level=high
+          npm run build
+          composer install --no-dev --no-interaction --prefer-dist --no-progress --optimize-autoloader
+          test -s public/build/manifest.json
+          test -s vendor/autoload.php
+          git rev-parse HEAD > factory-demo-commit.txt
+          tar -czf factory-demo-assets.tar.gz public/build vendor factory-demo-commit.txt
+          sha256sum factory-demo-assets.tar.gz > factory-demo-assets.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: factory-demo-deployment-assets
+          path: |
+            factory-demo-assets.tar.gz
+            factory-demo-assets.sha256
+          if-no-files-found: error
+          retention-days: 7
