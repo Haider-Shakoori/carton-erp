@@ -1,0 +1,66 @@
+name: Factory Demo Pint Lock Refresh
+on:
+  push:
+    branches: ['demo/factory-client-20261213']
+    paths: ['.github/workflows/factory-demo-pint-security-refresh.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/demo/factory-client-20261213'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: '1a91cffa36358220686d5fbb482c8a5b4b09dfb6'
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, dom, fileinfo, mysql, pdo_mysql, sqlite3, pdo_sqlite, bcmath, intl, curl
+          coverage: none
+      - name: Update only the compatible Pint release
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = '1a91cffa36358220686d5fbb482c8a5b4b09dfb6'
+          composer update laravel/pint --with-dependencies --no-install --no-interaction --no-progress
+          git diff --name-only | grep -Fx composer.lock
+          test "$(git diff --name-only)" = composer.lock
+          git show HEAD:composer.lock > "${RUNNER_TEMP}/composer-before.lock"
+          php -r '
+          $old = json_decode(file_get_contents($argv[1]), true, flags: JSON_THROW_ON_ERROR);
+          $new = json_decode(file_get_contents("composer.lock"), true, flags: JSON_THROW_ON_ERROR);
+          $versionOld = $versionNew = null;
+          foreach (["packages", "packages-dev"] as $group) {
+              $withoutPint = fn ($packages) => array_values(array_filter($packages, fn ($p) => $p["name"] !== "laravel/pint"));
+              if ($withoutPint($old[$group]) !== $withoutPint($new[$group])) {
+                  fwrite(STDERR, "Unrelated Composer package changes detected.\n");
+                  exit(1);
+              }
+              foreach ($old[$group] as $package) {
+                  if ($package["name"] === "laravel/pint") $versionOld = $package["version"];
+              }
+              foreach ($new[$group] as $package) {
+                  if ($package["name"] === "laravel/pint") $versionNew = $package["version"];
+              }
+          }
+          if (!$versionOld || !$versionNew || $versionOld === $versionNew) exit(1);
+          printf("Pint: %s -> %s\n", $versionOld, $versionNew);
+          ' "${RUNNER_TEMP}/composer-before.lock"
+      - name: Audit all locked PHP dependencies including development
+        run: composer audit --locked --no-interaction
+      - name: Record source and lock digest
+        run: |
+          git rev-parse HEAD > lock-source-commit.txt
+          sha256sum composer.lock > composer.lock.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: factory-demo-pint-audited-lock
+          path: |
+            composer.lock
+            composer.lock.sha256
+            lock-source-commit.txt
+          if-no-files-found: error
+          retention-days: 7
