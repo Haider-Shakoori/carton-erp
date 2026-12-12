@@ -42,8 +42,10 @@ it('recognizes delivered invoices on the sale date in the read-only shareholder 
         $mock->shouldReceive('calculate')->once()
             ->withArgs(fn (Sale $sale) => $sale->is($delivered))
             ->andReturn([
-                'gross_sales_usd' => 128.57, 'actual_available' => true,
-                'actual_production_cost_usd' => 96.94,
+                'gross_sales_usd' => 128.57, 'gross_sales_usd_precise' => 128.57,
+                'actual_available' => true,
+                'actual_production_cost_usd' => 96.95,
+                'actual_production_cost_usd_precise' => 96.945,
             ]);
     });
     $entryCount = Transaction::query()->count();

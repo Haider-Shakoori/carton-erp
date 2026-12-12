@@ -298,15 +298,16 @@ class ProfitSharingService
     {
         $defaultCode = strtoupper((string) $defaultCurrency->code);
 
+        // Aggregate at accounting precision; the ordinary summary fields are rounded for display.
         if ($defaultCode === 'AFN') {
-            return (float) ($summary[$prefix . '_afn'] ?? 0);
+            return (float) ($summary[$prefix . '_afn_precise'] ?? $summary[$prefix . '_afn'] ?? 0);
         }
 
         if ($defaultCode === 'USD') {
-            return (float) ($summary[$prefix . '_usd'] ?? 0);
+            return (float) ($summary[$prefix . '_usd_precise'] ?? $summary[$prefix . '_usd'] ?? 0);
         }
 
-        $usdAmount = (float) ($summary[$prefix . '_usd'] ?? 0);
+        $usdAmount = (float) ($summary[$prefix . '_usd_precise'] ?? $summary[$prefix . '_usd'] ?? 0);
         $usdCurrency = Currency::where('code', 'USD')->first();
         if ($usdCurrency) {
             return (float) $usdCurrency->convertToDefault($usdAmount);

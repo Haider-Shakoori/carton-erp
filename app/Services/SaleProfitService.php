@@ -300,7 +300,9 @@ class SaleProfitService
         return [
             'actual_available' => $actualAvailable,
             'gross_sales_afn' => round($grossSalesAfn, 2),
+            'gross_sales_afn_precise' => round($grossSalesAfn, 6),
             'gross_sales_usd' => round($grossSalesUsd, 2),
+            'gross_sales_usd_precise' => round($grossSalesUsd, 6),
 
             'quotation_bom_cost_afn' => round($quotationBomCostAfn, 2),
             'quotation_bom_cost_usd' => round($quotationBomCostUsd, 2),
@@ -332,7 +334,9 @@ class SaleProfitService
             'uses_standard_actual_work' => $usesStandardActualWork,
             'other_direct_cost_afn' => round($otherAfn, 2),
             'actual_production_cost_afn' => round($actualCostAfn, 2),
+            'actual_production_cost_afn_precise' => round($actualCostAfn, 6),
             'actual_production_cost_usd' => round($actualCostUsd, 2),
+            'actual_production_cost_usd_precise' => round($actualCostUsd, 6),
             'actual_profit_afn' => round($actualProfitAfn, 2),
             'actual_profit_usd' => round($actualProfitUsd, 2),
             'actual_margin_percentage' => round($actualMargin, 2),
