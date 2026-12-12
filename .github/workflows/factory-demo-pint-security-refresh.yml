@@ -25,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = '1a91cffa36358220686d5fbb482c8a5b4b09dfb6'
-          composer update laravel/pint --with-dependencies --no-install --no-interaction --no-progress
+          composer update laravel/pint --with-dependencies --no-install --no-scripts --no-interaction --no-progress
           git diff --name-only | grep -Fx composer.lock
           test "$(git diff --name-only)" = composer.lock
           git show HEAD:composer.lock > "${RUNNER_TEMP}/composer-before.lock"
