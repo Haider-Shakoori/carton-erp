@@ -30,7 +30,7 @@ jobs:
       - name: Audit PHP dependencies
         run: composer audit --no-interaction
       - name: Refresh frontend lockfile within existing dependency constraints
-        run: npm audit fix --package-lock-only --ignore-scripts --no-fund
+        run: npm update follow-redirects tar vite --package-lock-only --ignore-scripts --no-fund --no-audit
       - name: Audit locked frontend and build
         run: |
           npm ci --no-fund
