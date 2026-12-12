@@ -1,0 +1,55 @@
+name: Factory Demo Security Refresh
+on:
+  push:
+    branches: ['demo/factory-client-20261213']
+    paths: ['.github/workflows/factory-demo-security-refresh.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: factory-demo-security-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/demo/factory-client-20261213'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, dom, fileinfo, mysql, pdo_mysql, sqlite3, pdo_sqlite, bcmath, intl, curl
+          coverage: none
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Targeted compatible Symfony security update
+        run: composer update symfony/http-foundation --with-dependencies --no-interaction --prefer-dist --no-progress
+      - name: Audit PHP dependencies
+        run: composer audit --no-interaction
+      - name: Audit locked frontend and build
+        run: |
+          npm ci --no-fund
+          npm audit --audit-level=high
+          npm run build
+      - name: Verify only the intended lockfile changed
+        run: |
+          git diff --exit-code -- composer.json package.json package-lock.json
+          git diff --stat
+      - name: Persist audited lockfile on demo branch only
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add composer.lock
+          if ! git diff --cached --quiet; then
+            git commit -m "fix(demo): update audited Symfony dependency"
+            git push origin HEAD:refs/heads/demo/factory-client-20261213
+          fi
+      - name: Save lockfile evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: factory-demo-lockfile
+          path: composer.lock
