@@ -25,8 +25,8 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - name: Targeted compatible Symfony security update
-        run: composer update symfony/http-foundation --with-dependencies --no-interaction --prefer-dist --no-progress
+      - name: Compatible updates for all packages flagged by fresh audit
+        run: composer update symfony/http-foundation guzzlehttp/guzzle guzzlehttp/psr7 laravel/framework league/commonmark nesbot/carbon symfony/http-kernel symfony/mailer symfony/mime symfony/routing symfony/yaml --with-all-dependencies --no-interaction --prefer-dist --no-progress
       - name: Audit PHP dependencies
         run: composer audit --no-interaction
       - name: Audit locked frontend and build
